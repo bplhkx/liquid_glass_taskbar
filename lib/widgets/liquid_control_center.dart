@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart';
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -99,8 +100,20 @@ class _LiquidControlCenterState extends State<LiquidControlCenter> {
   final TextEditingController _clashControllerCtrl = TextEditingController();
   final TextEditingController _clashSecretCtrl = TextEditingController();
   final FocusNode _clashControllerFocus = FocusNode();
+  final ScrollController _clashNodeScroll = ScrollController();
   String? _selectedClashGroup;
   String? _pendingClashNode;
+
+  void _scrollClashNodesBy(double delta) {
+    if (!_clashNodeScroll.hasClients) return;
+    final position = _clashNodeScroll.position;
+    final target = (position.pixels + delta)
+        .clamp(position.minScrollExtent, position.maxScrollExtent)
+        .toDouble();
+    if ((target - position.pixels).abs() > 0.5) {
+      _clashNodeScroll.jumpTo(target);
+    }
+  }
 
   @override
   void dispose() {
@@ -110,6 +123,7 @@ class _LiquidControlCenterState extends State<LiquidControlCenter> {
     _clashControllerCtrl.dispose();
     _clashSecretCtrl.dispose();
     _clashControllerFocus.dispose();
+    _clashNodeScroll.dispose();
     super.dispose();
   }
 
@@ -916,14 +930,23 @@ class _LiquidControlCenterState extends State<LiquidControlCenter> {
       final g = group!;
       final selectedGroup = g.effectiveSelected;
       final expire = _formatClashDate(state.expireSec);
-      final trafficCard = Container(
-        padding: const EdgeInsets.fromLTRB(10, 7, 10, 7),
-        decoration: BoxDecoration(
-          color: cardBg,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: cardBorder, width: 0.75),
-        ),
-        child: Column(
+      final trafficCard = Listener(
+        behavior: HitTestBehavior.opaque,
+        onPointerSignal: (event) {
+          // Let the mouse wheel anywhere over the upper summary area page
+          // through the proxy node / rule list below.
+          if (event is PointerScrollEvent) {
+            _scrollClashNodesBy(event.scrollDelta.dy);
+          }
+        },
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(10, 7, 10, 7),
+          decoration: BoxDecoration(
+            color: cardBg,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: cardBorder, width: 0.75),
+          ),
+          child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
@@ -1035,30 +1058,24 @@ class _LiquidControlCenterState extends State<LiquidControlCenter> {
             ],
           ],
         ),
+        ),
       );
 
       final groupChips = groups.length > 1
-          ? SizedBox(
-              height: 22,
-              child: ListView.separated(
-                scrollDirection: Axis.horizontal,
-                itemCount: groups.length,
-                separatorBuilder: (_, _) => const SizedBox(width: 5),
-                itemBuilder: (context, idx) {
-                  final grp = groups[idx];
-                  final active = grp.name == g.name;
-                  return _ClashGroupChip(
-                    label: grp.name,
-                    active: active,
-                    isDark: isDark,
-                    fg: fg,
-                    subFg: subFg,
-                    accent: accent,
-                    onTap: () =>
-                        setState(() => _selectedClashGroup = grp.name),
-                  );
-                },
-              ),
+          ? _ClashGroupChipBar(
+              groups: groups,
+              selectedGroup: g.name,
+              isDark: isDark,
+              fg: fg,
+              subFg: subFg,
+              accent: accent,
+              onSelect: (name) {
+                if (name == g.name) return;
+                setState(() => _selectedClashGroup = name);
+                if (_clashNodeScroll.hasClients) {
+                  _clashNodeScroll.jumpTo(_clashNodeScroll.position.minScrollExtent);
+                }
+              },
             )
           : null;
 
@@ -1068,78 +1085,95 @@ class _LiquidControlCenterState extends State<LiquidControlCenter> {
           isDarkGlass: isDark,
           preset: LiquidBubblePreset.textRow,
           clampToSurface: false,
-          child: ListView.builder(
-            padding: const EdgeInsets.fromLTRB(2, 3, 2, 8),
-            itemCount: g.nodes.length,
-            itemBuilder: (context, idx) {
-              final node = g.nodes[idx];
-              final selected = node.name == selectedGroup || node.selected;
-              final pending = _pendingClashNode == '${g.name}::${node.name}';
-              final enabled = state.canSwitchNodes && _pendingClashNode == null;
-              return Padding(
-                padding: const EdgeInsets.only(bottom: 2),
-                child: LiquidBubbleItem(
-                  id: 'clash_node_${g.name}_$idx',
-                  borderRadius: 9.0,
-                  enabled: enabled,
-                  tintColor:
-                      selected ? accent.withValues(alpha: 0.18) : null,
-                  onTap: enabled
-                      ? () {
-                          _selectClashNode(g.name, node.name);
-                        }
-                      : null,
-                  child: Container(
-                    height: 28,
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                    decoration: BoxDecoration(
-                      color: selected
-                          ? accent.withValues(alpha: isDark ? 0.18 : 0.11)
-                          : Colors.transparent,
-                      borderRadius: BorderRadius.circular(9),
-                    ),
-                    child: Row(
-                      children: <Widget>[
-                        Icon(
-                          selected
-                              ? Icons.check_circle_rounded
-                              : Icons.circle_outlined,
-                          size: 13,
+          child: ScrollConfiguration(
+            behavior: const _ClashPointerScrollBehavior(),
+            child: RawScrollbar(
+              controller: _clashNodeScroll,
+              thumbVisibility: true,
+              trackVisibility: false,
+              thickness: 2.8,
+              radius: const Radius.circular(2),
+              crossAxisMargin: 0.5,
+              mainAxisMargin: 4,
+              thumbColor: subFg.withValues(alpha: isDark ? 0.42 : 0.32),
+              child: ListView.builder(
+                controller: _clashNodeScroll,
+                physics: const ClampingScrollPhysics(),
+                padding: const EdgeInsets.fromLTRB(2, 3, 8, 8),
+                itemCount: g.nodes.length,
+                itemBuilder: (context, idx) {
+                  final node = g.nodes[idx];
+                  final selected = node.name == selectedGroup || node.selected;
+                  final pending = _pendingClashNode == '${g.name}::${node.name}';
+                  final enabled =
+                      state.canSwitchNodes && _pendingClashNode == null;
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 2),
+                    child: LiquidBubbleItem(
+                      id: 'clash_node_${g.name}_$idx',
+                      borderRadius: 9.0,
+                      enabled: enabled,
+                      tintColor:
+                          selected ? accent.withValues(alpha: 0.18) : null,
+                      onTap: enabled
+                          ? () {
+                              _selectClashNode(g.name, node.name);
+                            }
+                          : null,
+                      child: Container(
+                        height: 28,
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        decoration: BoxDecoration(
                           color: selected
-                              ? accent
-                              : subFg.withValues(alpha: 0.5),
+                              ? accent.withValues(alpha: isDark ? 0.18 : 0.11)
+                              : Colors.transparent,
+                          borderRadius: BorderRadius.circular(9),
                         ),
-                        const SizedBox(width: 7),
-                        Expanded(
-                          child: Text(
-                            node.name,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: fg,
-                              fontSize: 11.8,
-                              fontWeight:
-                                  selected ? FontWeight.w600 : FontWeight.w400,
+                        child: Row(
+                          children: <Widget>[
+                            Icon(
+                              selected
+                                  ? Icons.check_circle_rounded
+                                  : Icons.circle_outlined,
+                              size: 13,
+                              color: selected
+                                  ? accent
+                                  : subFg.withValues(alpha: 0.5),
                             ),
-                          ),
+                            const SizedBox(width: 7),
+                            Expanded(
+                              child: Text(
+                                node.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: fg,
+                                  fontSize: 11.8,
+                                  fontWeight: selected
+                                      ? FontWeight.w600
+                                      : FontWeight.w400,
+                                ),
+                              ),
+                            ),
+                            if (pending) ...<Widget>[
+                              const SizedBox(width: 6),
+                              SizedBox(
+                                width: 12,
+                                height: 12,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 1.6,
+                                  color: accent,
+                                ),
+                              ),
+                            ],
+                          ],
                         ),
-                        if (pending) ...<Widget>[
-                          const SizedBox(width: 6),
-                          SizedBox(
-                            width: 12,
-                            height: 12,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 1.6,
-                              color: accent,
-                            ),
-                          ),
-                        ],
-                      ],
+                      ),
                     ),
-                  ),
-                ),
-              );
-            },
+                  );
+                },
+              ),
+            ),
           ),
         ),
       );
@@ -2164,6 +2198,219 @@ class _ClashGroupChip extends StatelessWidget {
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// Desktop-friendly scroll behavior for the Clash proxy panel: mouse drags,
+/// wheel and precision touchpads all scroll the list (Flutter desktop omits
+/// the mouse from dragDevices by default).
+class _ClashPointerScrollBehavior extends MaterialScrollBehavior {
+  const _ClashPointerScrollBehavior();
+
+  @override
+  Set<PointerDeviceKind> get dragDevices => const <PointerDeviceKind>{
+        PointerDeviceKind.touch,
+        PointerDeviceKind.mouse,
+        PointerDeviceKind.trackpad,
+        PointerDeviceKind.stylus,
+      };
+}
+
+/// Horizontally paged proxy-group selector: mouse wheel / trackpad scrolls the
+/// chips sideways, dragging works with the mouse, and subtle edge chevrons
+/// page left/right whenever more groups are available off-screen.
+class _ClashGroupChipBar extends StatefulWidget {
+  const _ClashGroupChipBar({
+    required this.groups,
+    required this.selectedGroup,
+    required this.isDark,
+    required this.fg,
+    required this.subFg,
+    required this.accent,
+    required this.onSelect,
+  });
+
+  final List<ClashProxyGroup> groups;
+  final String selectedGroup;
+  final bool isDark;
+  final Color fg;
+  final Color subFg;
+  final Color accent;
+  final ValueChanged<String> onSelect;
+
+  @override
+  State<_ClashGroupChipBar> createState() => _ClashGroupChipBarState();
+}
+
+class _ClashGroupChipBarState extends State<_ClashGroupChipBar> {
+  final ScrollController _ctrl = ScrollController();
+  bool _canLeft = false;
+  bool _canRight = false;
+  bool _updateScheduled = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl.addListener(_scheduleUpdate);
+    _scheduleUpdate();
+  }
+
+  @override
+  void didUpdateWidget(covariant _ClashGroupChipBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _scheduleUpdate();
+  }
+
+  @override
+  void dispose() {
+    _ctrl.removeListener(_scheduleUpdate);
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  void _scheduleUpdate() {
+    if (_updateScheduled) return;
+    _updateScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _updateScheduled = false;
+      if (!mounted) return;
+      _updateArrows();
+    });
+  }
+
+  void _updateArrows() {
+    if (!_ctrl.hasClients) return;
+    final position = _ctrl.position;
+    if (!position.hasContentDimensions || !position.hasViewportDimension) return;
+    final canLeft = position.pixels > position.minScrollExtent + 0.5;
+    final canRight = position.pixels < position.maxScrollExtent - 0.5;
+    if (canLeft != _canLeft || canRight != _canRight) {
+      setState(() {
+        _canLeft = canLeft;
+        _canRight = canRight;
+      });
+    }
+  }
+
+  void _scrollBy(double delta) {
+    if (!_ctrl.hasClients) return;
+    final position = _ctrl.position;
+    if (!position.hasContentDimensions) return;
+    final target = (position.pixels + delta).clamp(
+      position.minScrollExtent,
+      position.maxScrollExtent,
+    );
+    if ((target - position.pixels).abs() > 0.5) {
+      _ctrl.animateTo(
+        target.toDouble(),
+        duration: const Duration(milliseconds: 200),
+        curve: Curves.easeOutCubic,
+      );
+    }
+  }
+
+  void _handleSignal(PointerSignalEvent event) {
+    if (event is! PointerScrollEvent) return;
+    final raw = event.scrollDelta.dy != 0
+        ? event.scrollDelta.dy
+        : event.scrollDelta.dx;
+    if (raw == 0) return;
+    _scrollBy(raw.sign * 96.0);
+  }
+
+  Widget _arrow({
+    required IconData icon,
+    required bool visible,
+    required bool pointsLeft,
+  }) {
+    final size = visible ? 17.0 : 0.0;
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 140),
+      width: size,
+      height: 22,
+      alignment: Alignment.center,
+      child: visible
+          ? GlassGlow(
+              clipper: ShapeBorderClipper(
+                shape: LiquidRoundedSuperellipse(borderRadius: 11),
+              ),
+              glowColor: widget.accent.withValues(alpha: 0.20),
+              glowRadius: 0.9,
+              glowOnTapOnly: true,
+              child: MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: GestureDetector(
+                  key: ValueKey<String>(
+                    pointsLeft ? 'clash_groups_prev' : 'clash_groups_next',
+                  ),
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => _scrollBy(pointsLeft ? -104.0 : 104.0),
+                  child: SizedBox(
+                    width: 17,
+                    height: 22,
+                    child: Icon(icon, size: 15, color: widget.subFg),
+                  ),
+                ),
+              ),
+            )
+          : const SizedBox.shrink(),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: 22,
+      child: Row(
+        children: <Widget>[
+          _arrow(
+            icon: Icons.chevron_left_rounded,
+            visible: _canLeft,
+            pointsLeft: true,
+          ),
+          Expanded(
+            child: Listener(
+              behavior: HitTestBehavior.translucent,
+              onPointerSignal: _handleSignal,
+              child: NotificationListener<ScrollMetricsNotification>(
+                onNotification: (_) {
+                  _scheduleUpdate();
+                  return false;
+                },
+                child: ScrollConfiguration(
+                  behavior: const _ClashPointerScrollBehavior(),
+                  child: ListView.separated(
+                    controller: _ctrl,
+                    scrollDirection: Axis.horizontal,
+                    physics: const ClampingScrollPhysics(),
+                    itemCount: widget.groups.length,
+                    separatorBuilder: (_, _) => const SizedBox(width: 5),
+                    itemBuilder: (context, idx) {
+                      final grp = widget.groups[idx];
+                      final active = grp.name == widget.selectedGroup;
+                      return _ClashGroupChip(
+                        label: grp.name,
+                        active: active,
+                        isDark: widget.isDark,
+                        fg: widget.fg,
+                        subFg: widget.subFg,
+                        accent: widget.accent,
+                        onTap: () => widget.onSelect(grp.name),
+                      );
+                    },
+                  ),
+                ),
+              ),
+            ),
+          ),
+          _arrow(
+            icon: Icons.chevron_right_rounded,
+            visible: _canRight,
+            pointsLeft: false,
+          ),
+        ],
       ),
     );
   }

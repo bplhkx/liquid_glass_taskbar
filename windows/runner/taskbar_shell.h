@@ -437,6 +437,7 @@ class TaskbarShell {
   void PushStartMenuPayload();
   flutter::EncodableMap QueryClashPanelState();
   void SetOverlayFocus(bool allow);
+  void ToggleShowDesktop();
   flutter::EncodableMap QueryClashControllerConfig();
   flutter::EncodableMap SaveClashControllerConfig(const std::string& controller,
                                                   const std::string& secret,
@@ -550,6 +551,8 @@ class TaskbarShell {
   bool context_menu_open_ = false;
   bool overlay_use_bottom_offset_ = false;
   bool overlay_allows_focus_ = false;
+  std::vector<HWND> show_desktop_minimized_;
+  HWND show_desktop_foreground_ = nullptr;
   double context_menu_left_logical_ = 0.0;
   double context_menu_top_logical_ = 0.0;
   double overlay_bottom_offset_logical_ = 0.0;

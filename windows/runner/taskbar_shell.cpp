@@ -2546,6 +2546,12 @@ void TaskbarShell::HandleMethodCall(
     return;
   }
 
+  if (method == "toggleShowDesktop") {
+    ToggleShowDesktop();
+    result->Success();
+    return;
+  }
+
   if (method == "executeWinXAction") {
     tooltip_.Hide();
     ClearContextMenuRegion();
@@ -3902,6 +3908,110 @@ void TaskbarShell::SetOverlayFocus(bool allow) {
     InstallContextMenuDismissHooks();
   } else if ((ex & WS_EX_NOACTIVATE) == 0) {
     SetWindowLongPtrW(self_hwnd_, GWL_EXSTYLE, ex | WS_EX_NOACTIVATE);
+  }
+}
+
+void TaskbarShell::ToggleShowDesktop() {
+  if (shutting_down_.load(std::memory_order_acquire)) return;
+  // Close transient overlays first so the desktop toggle is shown cleanly.
+  if (context_menu_open_ || volume_popup_open_) {
+    ClearContextMenuRegion();
+    if (channel_) {
+      channel_->InvokeMethod("onDismissContextMenu", nullptr);
+    }
+  }
+  // Prefer Explorer's own "Show desktop" toggle: it minimizes all app windows
+  // and restores them on the next call with exactly the native Windows
+  // semantics, including maximized, snapped and borderless-fullscreen apps.
+  IShellDispatch* shell = nullptr;
+  HRESULT hr = CoCreateInstance(CLSID_Shell, nullptr, CLSCTX_LOCAL_SERVER,
+                                IID_PPV_ARGS(&shell));
+  if (SUCCEEDED(hr) && shell) {
+    // ToggleDesktop lives on IShellDispatch4 (the interface Explorer's own
+    // "Show desktop" button invokes).
+    IShellDispatch4* shell4 = nullptr;
+    hr = shell->QueryInterface(__uuidof(IShellDispatch4),
+                               reinterpret_cast<void**>(&shell4));
+    shell->Release();
+    if (SUCCEEDED(hr) && shell4) {
+      hr = shell4->ToggleDesktop();
+      shell4->Release();
+      if (SUCCEEDED(hr)) {
+        return;
+      }
+    }
+  }
+
+  // Fallback: enumerate top-level app windows and minimize / restore them.
+  std::vector<HWND> still_minimized;
+  for (HWND h : show_desktop_minimized_) {
+    if (h && IsWindow(h) && IsIconic(h)) {
+      still_minimized.push_back(h);
+    }
+  }
+  if (!still_minimized.empty()) {
+    for (HWND h : still_minimized) {
+      if (IsWindow(h)) {
+        ShowWindowAsync(h, SW_RESTORE);
+      }
+    }
+    if (show_desktop_foreground_ &&
+        IsWindow(show_desktop_foreground_)) {
+      SetForegroundWindow(show_desktop_foreground_);
+    }
+    show_desktop_minimized_.clear();
+    show_desktop_foreground_ = nullptr;
+    return;
+  }
+
+  show_desktop_minimized_.clear();
+  show_desktop_foreground_ = nullptr;
+  const DWORD self_pid = GetCurrentProcessId();
+  HWND fg = GetForegroundWindow();
+  struct EnumCtx {
+    DWORD self_pid;
+    std::vector<HWND>* out;
+  } ctx{self_pid, &show_desktop_minimized_};
+  EnumWindows(
+      [](HWND hwnd, LPARAM lparam) -> BOOL {
+        auto* c = reinterpret_cast<EnumCtx*>(lparam);
+        if (!hwnd || !IsWindowVisible(hwnd) || IsIconic(hwnd)) return TRUE;
+        DWORD pid = 0;
+        GetWindowThreadProcessId(hwnd, &pid);
+        if (pid == 0 || pid == c->self_pid) return TRUE;
+        if (hwnd == GetShellWindow() || hwnd == GetDesktopWindow()) {
+          return TRUE;
+        }
+        LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        if ((ex & WS_EX_TOOLWINDOW) != 0) return TRUE;
+        HWND owner = GetWindow(hwnd, GW_OWNER);
+        if (owner != nullptr && (ex & WS_EX_APPWINDOW) == 0) return TRUE;
+        if (IsWindowCloaked(hwnd)) return TRUE;
+        wchar_t cls[128] = {};
+        GetClassNameW(hwnd, cls, 128);
+        if (wcscmp(cls, L"Shell_TrayWnd") == 0 ||
+            wcscmp(cls, L"Shell_SecondaryTrayWnd") == 0 ||
+            wcscmp(cls, L"WorkerW") == 0 ||
+            wcscmp(cls, L"Progman") == 0) {
+          return TRUE;
+        }
+        RECT rc{};
+        if (!GetWindowRect(hwnd, &rc)) return TRUE;
+        if (rc.right - rc.left < 80 || rc.bottom - rc.top < 50) {
+          return TRUE;
+        }
+        c->out->push_back(hwnd);
+        return TRUE;
+      },
+      reinterpret_cast<LPARAM>(&ctx));
+
+  if (show_desktop_minimized_.empty()) return;
+  if (fg && fg != self_hwnd_ && fg != GetDesktopWindow() &&
+      fg != GetShellWindow()) {
+    show_desktop_foreground_ = fg;
+  }
+  for (HWND h : show_desktop_minimized_) {
+    ShowWindowAsync(h, SW_MINIMIZE);
   }
 }
 

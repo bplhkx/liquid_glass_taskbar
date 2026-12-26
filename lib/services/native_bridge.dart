@@ -547,6 +547,15 @@ class NativeBridge {
     } catch (_) {}
   }
 
+  /// Native Windows "Show desktop" toggle: first call minimizes all app
+  /// windows, the next call restores them (delegates to Explorer's own
+  /// IShellDispatch::ToggleDesktop with an in-process fallback).
+  Future<void> toggleShowDesktop() async {
+    try {
+      await _channel.invokeMethod<void>('toggleShowDesktop');
+    } catch (_) {}
+  }
+
   Future<void> executeWinXAction(String action) async {
     try {
       await _channel.invokeMethod<void>('executeWinXAction', {

@@ -13,6 +13,7 @@ enum _SettingsSection {
   optics,
   layout,
   motion,
+  startMenuSize,
   desktop,
   startup,
 }
@@ -67,6 +68,11 @@ const List<_SidebarGroup> _kSidebarGroups = [
         section: _SettingsSection.motion,
         title: '透镜动效',
         subtitle: '放大倍率与弹性反馈',
+      ),
+      _SidebarEntry(
+        section: _SettingsSection.startMenuSize,
+        title: '开始菜单尺寸',
+        subtitle: '紧凑 / 标准 / 大 / 特大',
       ),
     ],
   ),
@@ -655,6 +661,8 @@ class _LiquidGlassSettingsAppState extends State<LiquidGlassSettingsApp> {
       _SettingsSection.optics => _buildOpticsSection(isDark, fg, subFg),
       _SettingsSection.layout => _buildLayoutSection(isDark, fg, subFg),
       _SettingsSection.motion => _buildMotionSection(isDark, fg, subFg),
+      _SettingsSection.startMenuSize =>
+        _buildStartMenuSizeSection(isDark, fg, subFg),
       _SettingsSection.desktop => _buildDesktopSection(isDark, fg, subFg),
       _SettingsSection.startup => _buildStartupSection(isDark, fg, subFg),
     };
@@ -1143,7 +1151,23 @@ class _LiquidGlassSettingsAppState extends State<LiquidGlassSettingsApp> {
             subFg: subFg,
             onChanged: (v) => _updateConfig(_config.copyWith(popupScale: v)),
           ),
-          _CardDivider(isDark: isDark),
+        ],
+      ),
+    ];
+  }
+
+  List<Widget> _buildStartMenuSizeSection(
+    bool isDark,
+    Color fg,
+    Color subFg,
+  ) {
+    final spec = StartMenuLayoutSpec.of(_config.startMenuSize);
+    return [
+      _SectionTitle('开始菜单尺寸', subFg),
+      const SizedBox(height: 10),
+      _GlassSurfaceCard(
+        isDark: isDark,
+        children: [
           _StartMenuSizeRow(
             value: _config.startMenuSize,
             isDark: isDark,
@@ -1153,6 +1177,31 @@ class _LiquidGlassSettingsAppState extends State<LiquidGlassSettingsApp> {
               _config.copyWith(startMenuSize: size),
               immediate: true,
             ),
+          ),
+        ],
+      ),
+      const SizedBox(height: 22),
+      _SectionTitle('当前规格', subFg),
+      const SizedBox(height: 10),
+      _GlassSurfaceCard(
+        isDark: isDark,
+        children: [
+          _SpecRow(
+            title: '面板尺寸',
+            value:
+                '${spec.width.round()} × ${spec.height.round()} px · 圆角 ${spec.radius.round()}',
+            isDark: isDark,
+            fg: fg,
+            subFg: subFg,
+          ),
+          _CardDivider(isDark: isDark),
+          _SpecRow(
+            title: '图标与网格',
+            value:
+                '图标 ×${spec.scale.toStringAsFixed(2)} · ${spec.columns} 列 · 文件夹 ${spec.folderColumns} 列 · 字母索引 ${spec.letterColumns} 列',
+            isDark: isDark,
+            fg: fg,
+            subFg: subFg,
           ),
         ],
       ),
@@ -1851,6 +1900,10 @@ class _IPadOsSettingIcon extends StatelessWidget {
           Color(0xFFFBBF24),
           Color(0xFFF97316),
         ],
+      _SettingsSection.startMenuSize => const [
+          Color(0xFF818CF8),
+          Color(0xFF4F46E5),
+        ],
       _SettingsSection.desktop => const [
           Color(0xFF60A5FA),
           Color(0xFF2563EB),
@@ -1976,6 +2029,29 @@ class _IPadOsGlyphPainter extends CustomPainter {
           false,
           stroke,
         );
+
+      case _SettingsSection.startMenuSize:
+        // Start menu layout grid with a highlighted size-preset frame
+        final frame = RRect.fromRectAndRadius(
+          Rect.fromLTWH(s * 0.18, s * 0.18, s * 0.64, s * 0.64),
+          Radius.circular(s * 0.13),
+        );
+        canvas.drawRRect(frame, softFill);
+        canvas.drawRRect(frame, stroke);
+        for (var r = 0; r < 2; r++) {
+          for (var c = 0; c < 2; c++) {
+            final tile = RRect.fromRectAndRadius(
+              Rect.fromLTWH(
+                s * (0.29 + c * 0.24),
+                s * (0.29 + r * 0.24),
+                s * 0.15,
+                s * 0.15,
+              ),
+              Radius.circular(s * 0.045),
+            );
+            canvas.drawRRect(tile, r == 0 && c == 0 ? fill : stroke);
+          }
+        }
 
       case _SettingsSection.desktop:
         // Layered floating desktop window cards
@@ -2339,6 +2415,58 @@ class _SliderRow extends StatelessWidget {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _SpecRow extends StatelessWidget {
+  const _SpecRow({
+    required this.title,
+    required this.value,
+    required this.isDark,
+    required this.fg,
+    required this.subFg,
+  });
+
+  final String title;
+  final String value;
+  final bool isDark;
+  final Color fg;
+  final Color subFg;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 10),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 92,
+            child: Text(
+              title,
+              style: TextStyle(
+                color: fg,
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              value,
+              textAlign: TextAlign.right,
+              style: TextStyle(
+                color: subFg.withValues(alpha: 0.88),
+                fontSize: 11.5,
+                height: 1.35,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

@@ -180,6 +180,7 @@ class _LiquidTaskbarContextMenuState extends State<LiquidTaskbarContextMenu> {
       alignment: Alignment.bottomCenter,
       rimAlphaLight: 0.42,
       rimWidth: 0.85,
+      frostedGlass: true,
       child: GlassGlow(
         clipper: ShapeBorderClipper(
           shape: LiquidRoundedSuperellipse(

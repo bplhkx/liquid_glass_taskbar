@@ -1585,6 +1585,18 @@ class _TaskbarShellPageState extends State<TaskbarShellPage>
     }
   }
 
+  /// Native Windows-style "Show desktop": first invocation minimizes every
+  /// open app window (including maximized / snapped / fullscreen ones), the
+  /// next invocation restores them.
+  void _toggleShowDesktop() {
+    _tooltip.hideImmediate();
+    _dismissVolumePopupImmediate();
+    _closeOverlay();
+    if (widget.enableNativeBridge) {
+      NativeBridge.instance.toggleShowDesktop();
+    }
+  }
+
   void _openSystemUri(String uri) {
     _tooltip.hideImmediate();
     _closeOverlay();
@@ -3221,45 +3233,166 @@ class _TaskbarShellPageState extends State<TaskbarShellPage>
     return _TrayWidthReporter(
       onWidthChanged: (w) {
         if (!mounted) return;
-        final next = (w + 10.0).clamp(150.0, 320.0);
+        final next = (w + 10.0).clamp(150.0, 360.0);
         if ((_trayReservedWidth.value - next).abs() > 1.0) {
           _trayReservedWidth.value = next;
         }
       },
-      child: ValueListenableBuilder<int>(
-        valueListenable: _overlayRevision,
-        builder: (context, _, _) => SystemTrayArea(
-          status: _isOverlayLogicallyOpen(_OverlayKind.trayOverflow)
-              ? _systemStatus.copyWith(trayOverflowOpen: true)
-              : _systemStatus,
-          volumeOverride: _optimisticVolume,
-          now: _now,
-          isDarkGlass: isDark,
-          barHeight: effectiveBarHeight,
-          onHoverTooltip: (text, anchorX) =>
-              _tooltip.requestShow(text, anchorX, isDark),
-          onHideTooltip: _tooltip.hideImmediate,
-          onOpenTrayOverflow: (anchorX) {
-            _toggleTrayOverflow(anchorX, viewportWidth);
-          },
-          onOpenQuickSettings: (anchorX) {
-            _toggleControlCenter(anchorX, viewportWidth);
-          },
-          onOpenNotifications: (anchorX) {
-            _closeOverlay();
-            _dismissVolumePopupImmediate();
-            if (widget.enableNativeBridge) {
-              NativeBridge.instance.sendSystemShortcut(
-                'notifications',
-                anchorX: anchorX,
-              );
-            }
-          },
-          onTrayContextMenu: (area, anchorX) {
-            _openTrayContextMenuAt(area, anchorX, viewportWidth);
-          },
-          onVolumeScroll: (delta, anchorX) =>
-              _handleVolumeScroll(delta, anchorX, viewportWidth),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          ValueListenableBuilder<int>(
+            valueListenable: _overlayRevision,
+            builder: (context, _, _) => SystemTrayArea(
+              status: _isOverlayLogicallyOpen(_OverlayKind.trayOverflow)
+                  ? _systemStatus.copyWith(trayOverflowOpen: true)
+                  : _systemStatus,
+              volumeOverride: _optimisticVolume,
+              now: _now,
+              isDarkGlass: isDark,
+              barHeight: effectiveBarHeight,
+              onHoverTooltip: (text, anchorX) =>
+                  _tooltip.requestShow(text, anchorX, isDark),
+              onHideTooltip: _tooltip.hideImmediate,
+              onOpenTrayOverflow: (anchorX) {
+                _toggleTrayOverflow(anchorX, viewportWidth);
+              },
+              onOpenQuickSettings: (anchorX) {
+                _toggleControlCenter(anchorX, viewportWidth);
+              },
+              onOpenNotifications: (anchorX) {
+                _closeOverlay();
+                _dismissVolumePopupImmediate();
+                if (widget.enableNativeBridge) {
+                  NativeBridge.instance.sendSystemShortcut(
+                    'notifications',
+                    anchorX: anchorX,
+                  );
+                }
+              },
+              onTrayContextMenu: (area, anchorX) {
+                _openTrayContextMenuAt(area, anchorX, viewportWidth);
+              },
+              onVolumeScroll: (delta, anchorX) =>
+                  _handleVolumeScroll(delta, anchorX, viewportWidth),
+            ),
+          ),
+          _ShowDesktopButton(
+            isDarkGlass: isDark,
+            barHeight: effectiveBarHeight,
+            onTap: _toggleShowDesktop,
+            onHoverTooltip: (text, anchorX) =>
+                _tooltip.requestShow(text, anchorX, isDark),
+            onHideTooltip: _tooltip.hideImmediate,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Native Windows 11-style "Show desktop" sliver pinned to the far right of
+/// the taskbar (after the system tray & clock): a slim vertical pill that
+/// widens with a rounded glass highlight on hover. Clicking once minimizes
+/// every open app window; clicking again restores them.
+class _ShowDesktopButton extends StatefulWidget {
+  const _ShowDesktopButton({
+    required this.isDarkGlass,
+    required this.barHeight,
+    required this.onTap,
+    this.onHoverTooltip,
+    this.onHideTooltip,
+  });
+
+  final bool isDarkGlass;
+  final double barHeight;
+  final VoidCallback onTap;
+  final void Function(String text, double anchorX)? onHoverTooltip;
+  final VoidCallback? onHideTooltip;
+
+  @override
+  State<_ShowDesktopButton> createState() => _ShowDesktopButtonState();
+}
+
+class _ShowDesktopButtonState extends State<_ShowDesktopButton> {
+  final GlobalKey _key = GlobalKey();
+  bool _hovered = false;
+  bool _pressed = false;
+
+  double _centerX() {
+    final renderObject = _key.currentContext?.findRenderObject();
+    if (renderObject is RenderBox && renderObject.hasSize) {
+      return renderObject
+          .localToGlobal(Offset(renderObject.size.width * 0.5, 0.0))
+          .dx;
+    }
+    return 0.0;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final fg = widget.isDarkGlass
+        ? Colors.white.withValues(alpha: 0.94)
+        : const Color(0xFF0D1117);
+    final barH = widget.barHeight.clamp(36.0, 74.0);
+    final restingH = (barH * 0.34).clamp(13.0, 21.0);
+    return MouseRegion(
+      key: _key,
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) {
+        setState(() => _hovered = true);
+        widget.onHoverTooltip?.call('显示桌面', _centerX());
+      },
+      onExit: (_) {
+        setState(() {
+          _hovered = false;
+          _pressed = false;
+        });
+        widget.onHideTooltip?.call();
+      },
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTapDown: (_) => setState(() => _pressed = true),
+        onTapCancel: () => setState(() => _pressed = false),
+        onTapUp: (_) => setState(() => _pressed = false),
+        onTap: () {
+          widget.onHideTooltip?.call();
+          widget.onTap();
+        },
+        child: SizedBox(
+          width: 18,
+          height: barH,
+          child: Center(
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 150),
+              curve: Curves.easeOutCubic,
+              width: _hovered ? 11.0 : 3.5,
+              height: _hovered ? barH - 16.0 : restingH,
+              decoration: BoxDecoration(
+                color: fg.withValues(
+                  alpha: _pressed
+                      ? 0.62
+                      : (_hovered ? 0.30 : 0.50),
+                ),
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(
+                  color: Colors.white.withValues(
+                    alpha: _hovered ? 0.34 : 0.10,
+                  ),
+                  width: 0.7,
+                ),
+                boxShadow: _hovered
+                    ? <BoxShadow>[
+                        BoxShadow(
+                          color: Colors.white.withValues(alpha: 0.16),
+                          blurRadius: 8,
+                          spreadRadius: 0.5,
+                        ),
+                      ]
+                    : const <BoxShadow>[],
+              ),
+            ),
+          ),
         ),
       ),
     );

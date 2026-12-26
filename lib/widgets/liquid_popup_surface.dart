@@ -318,6 +318,207 @@ class _LiquidPopupGlassPlateState extends State<LiquidPopupGlassPlate> {
   }
 }
 
+/// Frosted Liquid Glass surface for standalone overlay popups (notably the
+/// taskbar / pinned-icon right-click menu): draws the captured desktop
+/// snapshot underneath, then a real [BackdropFilter] Gaussian blur with a
+/// translucent tint gradient, bright specular rim, top highlight bar, sheen
+/// and elevation shadow. Unlike a plain dark tint, this stays visibly glassy
+/// over flat bright backgrounds (white web pages / light windows).
+class LiquidFrostedGlassSurface extends StatelessWidget {
+  const LiquidFrostedGlassSurface({
+    required this.width,
+    required this.height,
+    required this.radius,
+    required this.isDarkGlass,
+    this.blurSigma = 16.0,
+    this.backdrop,
+    this.popupLeft,
+    this.popupTop,
+    this.child,
+    super.key,
+  });
+
+  final double width;
+  final double height;
+  final double radius;
+  final bool isDarkGlass;
+  final double blurSigma;
+  final BackdropInfo? backdrop;
+  final double? popupLeft;
+  final double? popupTop;
+  final Widget? child;
+
+  Widget _buildBackdrop(double dpr) {
+    final b = backdrop;
+    final left = popupLeft;
+    final top = popupTop;
+    final hasCaptured = b != null &&
+        left != null &&
+        top != null &&
+        b.overlayTextureId >= 0 &&
+        b.overlayWidth > 0 &&
+        b.overlayHeight > 0;
+    if (!hasCaptured) {
+      return DecoratedBox(
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: isDarkGlass
+                ? const [
+                    Color(0xFF3A4A78),
+                    Color(0xFF1B2438),
+                    Color(0xFF0B0F1B),
+                  ]
+                : const [
+                    Color(0xFFF7FAFF),
+                    Color(0xFFDCE7FF),
+                    Color(0xFFC9D8F6),
+                  ],
+          ),
+        ),
+        child: const SizedBox.expand(),
+      );
+    }
+    return ClipRect(
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          Positioned(
+            left: b.overlayOriginX / dpr - left,
+            top: b.overlayOriginY / dpr - top,
+            width: b.overlayWidth / dpr,
+            height: b.overlayHeight / dpr,
+            child: Texture(
+              textureId: b.overlayTextureId,
+              filterQuality: FilterQuality.medium,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final dpr = MediaQuery.devicePixelRatioOf(context).clamp(1.0, 4.0);
+    final shape = RoundedSuperellipseBorder(
+      borderRadius: BorderRadius.circular(radius),
+    );
+    final topColor = isDarkGlass
+        ? const Color(0xFF5370CC).withValues(alpha: 0.62)
+        : Colors.white.withValues(alpha: 0.80);
+    final midColor = isDarkGlass
+        ? const Color(0xFF212D4D).withValues(alpha: 0.52)
+        : const Color(0xFFF2F6FF).withValues(alpha: 0.60);
+    final bottomColor = isDarkGlass
+        ? const Color(0xFF0B1020).withValues(alpha: 0.56)
+        : const Color(0xFFD8E4FF).withValues(alpha: 0.64);
+    final rimColor = Colors.white.withValues(alpha: isDarkGlass ? 0.52 : 0.94);
+
+    final glass = ClipPath(
+      clipper: ShapeBorderClipper(shape: shape),
+      child: BackdropFilter(
+        filter: ui.ImageFilter.blur(
+          sigmaX: blurSigma,
+          sigmaY: blurSigma,
+          tileMode: ui.TileMode.clamp,
+        ),
+        child: DecoratedBox(
+          decoration: ShapeDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              stops: const <double>[0.0, 0.48, 1.0],
+              colors: <Color>[topColor, midColor, bottomColor],
+            ),
+            shape: RoundedSuperellipseBorder(
+              borderRadius: BorderRadius.circular(radius),
+              side: BorderSide(color: rimColor, width: 1.15),
+            ),
+          ),
+          child: Stack(
+            fit: StackFit.expand,
+            children: <Widget>[
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: const Alignment(-0.9, -1.0),
+                    end: const Alignment(0.9, 0.4),
+                    colors: <Color>[
+                      Colors.white.withValues(alpha: isDarkGlass ? 0.14 : 0.32),
+                      Colors.white.withValues(alpha: 0.0),
+                      Colors.white.withValues(alpha: isDarkGlass ? 0.05 : 0.14),
+                    ],
+                  ),
+                ),
+              ),
+              Positioned(
+                left: radius * 0.72,
+                right: radius * 0.72,
+                top: 0.8,
+                height: 1.15,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(2),
+                    gradient: LinearGradient(
+                      colors: <Color>[
+                        Colors.white.withValues(alpha: 0.0),
+                        Colors.white.withValues(alpha: isDarkGlass ? 0.72 : 0.96),
+                        Colors.white.withValues(alpha: 0.0),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              Positioned(
+                left: radius * 0.95,
+                right: radius * 0.95,
+                bottom: 0.9,
+                height: 0.9,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(2),
+                    gradient: LinearGradient(
+                      colors: <Color>[
+                        Colors.white.withValues(alpha: 0.0),
+                        Colors.white.withValues(alpha: isDarkGlass ? 0.20 : 0.34),
+                        Colors.white.withValues(alpha: 0.0),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              ?child,
+            ],
+          ),
+        ),
+      ),
+    );
+
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(radius),
+        boxShadow: <BoxShadow>[
+          BoxShadow(
+            color: Colors.black.withValues(alpha: isDarkGlass ? 0.46 : 0.22),
+            blurRadius: radius * 1.9,
+            spreadRadius: 0.5,
+            offset: Offset(0, radius * 0.52),
+          ),
+        ],
+      ),
+      child: Stack(
+        fit: StackFit.expand,
+        children: <Widget>[
+          _buildBackdrop(dpr),
+          glass,
+        ],
+      ),
+    );
+  }
+}
+
 /// Shared zero-flash, locked-high-FPS Liquid Glass popup shell powered by
 /// [GlassSpring] elastic physics and [LiquidPopupGlassPlate].
 class LiquidPopupShell extends StatefulWidget {
@@ -334,6 +535,7 @@ class LiquidPopupShell extends StatefulWidget {
     this.rimAlphaLight = 0.46,
     this.rimAlphaDark = 0.18,
     this.rimWidth = 0.9,
+    this.frostedGlass = false,
     this.onMotionFrame,
     super.key,
   });
@@ -349,6 +551,11 @@ class LiquidPopupShell extends StatefulWidget {
   final double rimAlphaLight;
   final double rimAlphaDark;
   final double rimWidth;
+
+  /// When true the shell paints [LiquidFrostedGlassSurface] (real backdrop
+  /// blur + bright rim + highlight) instead of the captured-texture shader
+  /// plate, so the popup shows unmistakable frosted glass over any wallpaper.
+  final bool frostedGlass;
   final void Function(double dy, double sx, double sy, double opacity)?
       onMotionFrame;
   final Widget child;
@@ -383,15 +590,15 @@ class _LiquidPopupShellState extends State<LiquidPopupShell>
   static const Curve _closeCurve = Curves.easeInCubic;
 
   ({double dy, double sx, double sy, double opacity}) _currentMotion() {
-    // The open spring is under-damped and keeps oscillating around 1.0 for a
-    // few hundred milliseconds after first reaching the target. Feeding that
-    // raw value into offset/scale replayed every overshoot as a visible
-    // scale-and-offset wobble right after the popup appeared. Clamp the
-    // progress to a monotonic 0..1 ramp so the popup settles with a clean
-    // ease-out and never jitters after reaching its final size/position.
+    // Bounded, monotonic 0..1 progress: scale grows toward 1.0 and never
+    // overshoots. The panel grows purely from its anchored edge
+    // (Alignment.bottomCenter) with NO vertical translation: any residual dy
+    // translate crossed a physical pixel boundary during the last frames of
+    // ease-out and made the bottom edge flicker by 1px after the top had
+    // already settled.
     final v = _ctrl.value.clamp(0.0, 1.0);
-    final dy = ((1.0 - v) * 14.0).clamp(0.0, 20.0);
-    final sx = (0.92 + 0.08 * v).clamp(0.86, 1.0);
+    const double dy = 0.0;
+    final sx = (0.94 + 0.06 * v).clamp(0.90, 1.0);
     final sy = (0.84 + 0.16 * v).clamp(0.80, 1.0);
     final opacity = _visible
         ? Curves.easeOut.transform((v * 1.45).clamp(0.0, 1.0))
@@ -497,39 +704,27 @@ class _LiquidPopupShellState extends State<LiquidPopupShell>
 
   @override
   Widget build(BuildContext context) {
-    // Separate static Liquid Glass plate from interactive foreground content:
-    // - Hovering buttons, typing, or dragging sliders never repaints the glass.
-    // - Both live inside one unified hardware Transform + Opacity animation so
-    //   refraction, rim, and content move in 0-frame lockstep at 60-144+ FPS.
-    final staticPopupTree = RepaintBoundary(
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          RepaintBoundary(
-            child: LiquidPopupGlassPlate(
-              width: widget.width,
-              height: widget.height,
-              radius: widget.radius,
-              isDarkGlass: widget.isDarkGlass,
-              glassSettings: widget.glassSettings,
-              backdrop: _backdrop,
-              popupLeft: _popupLeft,
-              popupTop: _popupTop,
-              surfaceTint: widget.surfaceTint,
-              rimAlphaLight: widget.rimAlphaLight,
-              rimAlphaDark: widget.rimAlphaDark,
-              rimWidth: widget.rimWidth,
-            ),
+    final dpr = MediaQuery.devicePixelRatioOf(context).clamp(1.0, 4.0);
+    double snap(double value) => (value * dpr).roundToDouble() / dpr;
+    // The glass plate itself is resized via LAYOUT (bottom-anchored, centered
+    // horizontally) instead of a fractional Transform.scale matrix. Scaling a
+    // fractional-height rounded panel rasterized the bottom edge one pixel
+    // higher/lower on alternating frames near the end of ease-out, which read
+    // as lingering bottom-edge jitter even though the top edge was monotonic.
+    // Snapping the laid-out glass rect to whole physical pixels keeps its
+    // bottom boundary pixel-stable on every frame, while the captured desktop
+    // backdrop is re-anchored to the same screen position (popupLeft /
+    // popupTop offset). Foreground content stays on a GPU-only Transform.scale
+    // inside the same opacity fade so interactive widgets are never re-laid out
+    // mid-animation.
+    final contentTree = RepaintBoundary(
+      child: ClipPath(
+        clipper: ShapeBorderClipper(
+          shape: RoundedSuperellipseBorder(
+            borderRadius: BorderRadius.circular(widget.radius),
           ),
-          ClipPath(
-            clipper: ShapeBorderClipper(
-              shape: RoundedSuperellipseBorder(
-                borderRadius: BorderRadius.circular(widget.radius),
-              ),
-            ),
-            child: widget.child,
-          ),
-        ],
+        ),
+        child: widget.child,
       ),
     );
 
@@ -540,20 +735,67 @@ class _LiquidPopupShellState extends State<LiquidPopupShell>
         animation: _ctrl,
         builder: (context, child) {
           final m = _currentMotion();
+          final curWidth =
+              snap((widget.width * m.sx).clamp(1.0, widget.width));
+          final curHeight =
+              snap((widget.height * m.sy).clamp(1.0, widget.height));
+          final leftInset = snap((widget.width - curWidth) * 0.5);
+          final topInset = widget.height - curHeight;
+          final backdropLeft =
+              _popupLeft == null ? null : _popupLeft! + leftInset;
+          final backdropTop = _popupTop == null ? null : _popupTop! + topInset;
+          final glass = widget.frostedGlass
+              ? LiquidFrostedGlassSurface(
+                  width: curWidth,
+                  height: curHeight,
+                  radius: widget.radius,
+                  isDarkGlass: widget.isDarkGlass,
+                  blurSigma: resolveAnimatedPopupGlassSettings(
+                    widget.glassSettings,
+                  ).blur.clamp(10.0, 24.0),
+                  backdrop: _backdrop,
+                  popupLeft: backdropLeft,
+                  popupTop: backdropTop,
+                )
+              : LiquidPopupGlassPlate(
+                  width: curWidth,
+                  height: curHeight,
+                  radius: widget.radius,
+                  isDarkGlass: widget.isDarkGlass,
+                  glassSettings: widget.glassSettings,
+                  backdrop: _backdrop,
+                  popupLeft: backdropLeft,
+                  popupTop: backdropTop,
+                  surfaceTint: widget.surfaceTint,
+                  rimAlphaLight: widget.rimAlphaLight,
+                  rimAlphaDark: widget.rimAlphaDark,
+                  rimWidth: widget.rimWidth,
+                );
           return Opacity(
             opacity: m.opacity,
-            child: Transform.translate(
-              offset: Offset(0, m.dy),
-              child: Transform.scale(
-                scaleX: m.sx,
-                scaleY: m.sy,
-                alignment: widget.alignment,
-                child: child,
-              ),
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: <Widget>[
+                Positioned(
+                  left: leftInset,
+                  bottom: 0,
+                  width: curWidth,
+                  height: curHeight,
+                  child: RepaintBoundary(child: glass),
+                ),
+                Positioned.fill(
+                  child: Transform.scale(
+                    scaleX: m.sx,
+                    scaleY: m.sy,
+                    alignment: widget.alignment,
+                    child: child,
+                  ),
+                ),
+              ],
             ),
           );
         },
-        child: staticPopupTree,
+        child: contentTree,
       ),
     );
   }

@@ -2013,6 +2013,11 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    // Taskbar / pinned-icon right-click menus render a real frosted Liquid
+    // Glass surface (backdrop blur + captured desktop layer + rim highlight).
+    expect(find.byType(BackdropFilter), findsWidgets);
+    expect(find.byType(LiquidFrostedGlassSurface), findsOneWidget);
+
     final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
     await mouse.addPointer(
       location: tester.getCenter(find.text('Liquid Glass设置')),
@@ -3797,6 +3802,24 @@ void main() {
           selected: 'DIRECT',
           nodes: [ClashProxyNode(name: 'DIRECT', selected: true)],
         ),
+        ClashProxyGroup(
+          name: '爱奇艺 & 哔哩哔哩',
+          type: 'select',
+          selected: 'DIRECT',
+          nodes: [ClashProxyNode(name: 'DIRECT', selected: true)],
+        ),
+        ClashProxyGroup(
+          name: '动画疯',
+          type: 'select',
+          selected: 'DIRECT',
+          nodes: [ClashProxyNode(name: 'DIRECT', selected: true)],
+        ),
+        ClashProxyGroup(
+          name: 'OpenAI & Claude',
+          type: 'select',
+          selected: 'DIRECT',
+          nodes: [ClashProxyNode(name: 'DIRECT', selected: true)],
+        ),
       ],
     );
 
@@ -3851,6 +3874,19 @@ void main() {
     await tester.tap(find.text('日本 02'));
     await tester.pumpAndSettle();
     expect(selectedNodes.single, ('节点选择', '日本 02'));
+
+    // Overflowing proxy-group chips page horizontally via the edge arrows
+    // (mouse wheel / drag use the same scroll controller).
+    final nextGroups = find.byKey(const ValueKey('clash_groups_next'));
+    final prevGroups = find.byKey(const ValueKey('clash_groups_prev'));
+    expect(nextGroups, findsOneWidget);
+    expect(prevGroups, findsNothing);
+    await tester.tap(nextGroups);
+    await tester.pumpAndSettle();
+    expect(prevGroups, findsOneWidget);
+    await tester.tap(prevGroups);
+    await tester.pumpAndSettle();
+    expect(prevGroups, findsNothing);
 
     // Switch group chip -> shows that group's nodes.
     await tester.tap(find.text('Steam'));
@@ -4263,6 +4299,12 @@ void main() {
       expect(samples[i].sx, lessThanOrEqualTo(1.0 + 1e-6));
       expect(samples[i].sy, lessThanOrEqualTo(1.0 + 1e-6));
       expect(samples[i].dy, greaterThanOrEqualTo(-1e-6));
+    }
+    // The panel grows from its anchored bottom edge with zero vertical
+    // translation, so the bottom edge never crosses a pixel boundary and
+    // cannot flicker after the top edge has settled.
+    for (final s in samples) {
+      expect(s.dy, 0.0);
     }
     final last = samples.last;
     expect(last.sx, closeTo(1.0, 1e-6));
