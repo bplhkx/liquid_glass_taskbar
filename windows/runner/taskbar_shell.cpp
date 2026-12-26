@@ -2298,6 +2298,42 @@ void TaskbarShell::HandleMethodCall(
     return;
   }
 
+  if (method == "getClashControllerConfig") {
+    result->Success(flutter::EncodableValue(QueryClashControllerConfig()));
+    return;
+  }
+
+  if (method == "setClashControllerConfig") {
+    const auto* args = std::get_if<flutter::EncodableMap>(call.arguments());
+    std::string controller;
+    std::string secret;
+    bool clear = false;
+    if (args) {
+      auto it_controller =
+          args->find(flutter::EncodableValue("controller"));
+      if (it_controller != args->end()) {
+        if (const auto* s = std::get_if<std::string>(&it_controller->second)) {
+          controller = *s;
+        }
+      }
+      auto it_secret = args->find(flutter::EncodableValue("secret"));
+      if (it_secret != args->end()) {
+        if (const auto* s = std::get_if<std::string>(&it_secret->second)) {
+          secret = *s;
+        }
+      }
+      auto it_clear = args->find(flutter::EncodableValue("clear"));
+      if (it_clear != args->end()) {
+        if (const auto* b = std::get_if<bool>(&it_clear->second)) {
+          clear = *b;
+        }
+      }
+    }
+    result->Success(flutter::EncodableValue(
+        SaveClashControllerConfig(controller, secret, clear)));
+    return;
+  }
+
   if (method == "launchAppPath") {
     tooltip_.Hide();
     ClearContextMenuRegion();
@@ -2491,6 +2527,22 @@ void TaskbarShell::HandleMethodCall(
     SetOverlayPanelRegion(left, bottom_offset, width, height, radius,
                           required_headroom, allow_focus, capture_full_strip,
                           std::move(result));
+    return;
+  }
+
+  if (method == "setOverlayFocus") {
+    const auto* args = std::get_if<flutter::EncodableMap>(call.arguments());
+    bool allow = false;
+    if (args) {
+      auto it = args->find(flutter::EncodableValue("allow"));
+      if (it != args->end()) {
+        if (const auto* b = std::get_if<bool>(&it->second)) {
+          allow = *b;
+        }
+      }
+    }
+    SetOverlayFocus(allow);
+    result->Success();
     return;
   }
 
@@ -3819,6 +3871,37 @@ void TaskbarShell::SetOverlayPanelRegion(
   CommitPendingReveals();
   if (result) {
     result->Success(flutter::EncodableValue(BuildBackdropMetricsMap()));
+  }
+}
+
+void TaskbarShell::SetOverlayFocus(bool allow) {
+  if (!self_hwnd_ || shutting_down_.load(std::memory_order_acquire)) return;
+  if (!context_menu_open_) return;
+  overlay_allows_focus_ = allow;
+  LONG_PTR ex = GetWindowLongPtrW(self_hwnd_, GWL_EXSTYLE);
+  if (allow) {
+    if ((ex & WS_EX_NOACTIVATE) != 0) {
+      SetWindowLongPtrW(self_hwnd_, GWL_EXSTYLE, ex & ~WS_EX_NOACTIVATE);
+    }
+    HWND fg = GetForegroundWindow();
+    if (fg != self_hwnd_) {
+      const DWORD fg_tid = fg ? GetWindowThreadProcessId(fg, nullptr) : 0;
+      const DWORD cur_tid = GetCurrentThreadId();
+      const bool attached =
+          (fg_tid != 0 && fg_tid != cur_tid) &&
+          (AttachThreadInput(fg_tid, cur_tid, TRUE) != FALSE);
+      BringWindowToTop(self_hwnd_);
+      SetForegroundWindow(self_hwnd_);
+      if (attached) {
+        AttachThreadInput(fg_tid, cur_tid, FALSE);
+      }
+    }
+    if (HWND child = GetWindow(self_hwnd_, GW_CHILD)) {
+      SetFocus(child);
+    }
+    InstallContextMenuDismissHooks();
+  } else if ((ex & WS_EX_NOACTIVATE) == 0) {
+    SetWindowLongPtrW(self_hwnd_, GWL_EXSTYLE, ex | WS_EX_NOACTIVATE);
   }
 }
 
@@ -8800,6 +8883,10 @@ flutter::EncodableMap TaskbarShell::QueryClashPanelState() {
       flutter::EncodableValue(snap.controller_available);
   res[flutter::EncodableValue("canSwitchNodes")] =
       flutter::EncodableValue(snap.can_switch_nodes);
+  res[flutter::EncodableValue("controllerConfigured")] =
+      flutter::EncodableValue(snap.controller_configured);
+  res[flutter::EncodableValue("controllerAddress")] =
+      flutter::EncodableValue(snap.controller_address);
   res[flutter::EncodableValue("defaultGroup")] =
       flutter::EncodableValue(snap.default_group);
   res[flutter::EncodableValue("statusMessage")] =
@@ -8840,6 +8927,40 @@ flutter::EncodableMap TaskbarShell::QueryClashPanelState() {
   res[flutter::EncodableValue("groups")] =
       flutter::EncodableValue(std::move(groups));
   return res;
+}
+
+flutter::EncodableMap TaskbarShell::QueryClashControllerConfig() {
+  const shell_panels::ClashControllerConfigInfo info =
+      shell_panels::QueryClashControllerConfig();
+  flutter::EncodableMap res;
+  res[flutter::EncodableValue("controller")] =
+      flutter::EncodableValue(info.controller);
+  res[flutter::EncodableValue("secret")] =
+      flutter::EncodableValue(info.secret);
+  res[flutter::EncodableValue("overrideSet")] =
+      flutter::EncodableValue(info.override_set);
+  res[flutter::EncodableValue("effectiveController")] =
+      flutter::EncodableValue(info.effective_controller);
+  res[flutter::EncodableValue("autoDetected")] =
+      flutter::EncodableValue(info.auto_detected);
+  return res;
+}
+
+flutter::EncodableMap TaskbarShell::SaveClashControllerConfig(
+    const std::string& controller,
+    const std::string& secret,
+    bool clear) {
+  const shell_panels::ClashControllerTestResult res =
+      shell_panels::SaveClashControllerConfig(controller, secret, clear);
+  flutter::EncodableMap out;
+  out[flutter::EncodableValue("saved")] = flutter::EncodableValue(res.saved);
+  out[flutter::EncodableValue("reachable")] =
+      flutter::EncodableValue(res.reachable);
+  out[flutter::EncodableValue("version")] =
+      flutter::EncodableValue(res.version);
+  out[flutter::EncodableValue("message")] =
+      flutter::EncodableValue(res.message);
+  return out;
 }
 
 bool TaskbarShell::ActivateAppByAumid(const std::wstring& aumid) {

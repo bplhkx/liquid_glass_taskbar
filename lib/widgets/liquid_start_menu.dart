@@ -1,11 +1,13 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flutter/services.dart';
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../models/taskbar_models.dart';
+import '../utils/pinyin_search.dart';
 import 'liquid_bubble_lens.dart';
 import 'liquid_popup_surface.dart';
 
@@ -79,11 +81,12 @@ sealed class _AllAppsEntry {
 }
 
 class _AllAppsHeaderEntry extends _AllAppsEntry {
-  const _AllAppsHeaderEntry({
+  _AllAppsHeaderEntry({
     required this.label,
     this.jumpKey,
     this.clickable = false,
-  }) : super(28.0, 3.0);
+    double scale = 1.0,
+  }) : super(28.0 * scale, 3.0 * scale);
 
   final String label;
   final String? jumpKey;
@@ -91,22 +94,27 @@ class _AllAppsHeaderEntry extends _AllAppsEntry {
 }
 
 class _AllAppsAppEntry extends _AllAppsEntry {
-  const _AllAppsAppEntry({
+  _AllAppsAppEntry({
     required this.app,
     this.indented = false,
-  }) : super(indented ? 36.0 : 38.0, indented ? 2.0 : 3.0);
+    double scale = 1.0,
+  }) : super(
+          (indented ? 36.0 : 38.0) * scale,
+          (indented ? 2.0 : 3.0) * scale,
+        );
 
   final StartMenuAppItem app;
   final bool indented;
 }
 
 class _AllAppsFolderEntry extends _AllAppsEntry {
-  const _AllAppsFolderEntry({
+  _AllAppsFolderEntry({
     required this.folderKey,
     required this.folderName,
     required this.children,
     required this.expanded,
-  }) : super(38.0, 3.0);
+    double scale = 1.0,
+  }) : super(38.0 * scale, 3.0 * scale);
 
   final String folderKey;
   final String folderName;
@@ -161,12 +169,17 @@ class LiquidStartMenu extends StatefulWidget {
     this.targetRadius,
     this.updatePending = false,
     this.autoFocusSearch = true,
+    this.size = StartMenuSize.compact,
     super.key,
   });
 
   static const double panelWidth = 548.0;
   static const double panelHeight = 496.0;
   static const double panelRadius = 24.0;
+
+  /// Selectable Start Menu size preset; drives panel dimensions, grid column
+  /// count and the global icon / typography / spacing scale.
+  final StartMenuSize size;
 
   final bool isDarkGlass;
   final LiquidGlassSettings? glassSettings;
@@ -208,11 +221,14 @@ class LiquidStartMenu extends StatefulWidget {
 }
 
 class _LiquidStartMenuState extends State<LiquidStartMenu> {
-  static const double _searchRowExtent = 41.0;
+  StartMenuLayoutSpec get _spec => StartMenuLayoutSpec.of(widget.size);
+  double get _s => _spec.scale;
+  double get _searchRowExtent => 41.0 * _s;
 
   final TextEditingController _searchCtrl = TextEditingController();
   late final FocusNode _searchFocus = FocusNode(onKeyEvent: _handleSearchKeyEvent);
   final FocusNode _keyboardFocus = FocusNode(skipTraversal: true);
+  final LiquidBubbleController _ctxMenuBubbleCtrl = LiquidBubbleController();
   final ScrollController _pinnedScrollCtrl = ScrollController();
   final ScrollController _allAppsScrollCtrl = ScrollController();
   final ScrollController _searchScrollCtrl = ScrollController();
@@ -305,6 +321,7 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
     _letterBubbleCtrl.dispose();
     _searchBubbleCtrl.dispose();
     _powerBubbleCtrl.dispose();
+    _ctxMenuBubbleCtrl.dispose();
     _popTimer?.cancel();
     _renameFolder?.controller.dispose();
     super.dispose();
@@ -335,10 +352,10 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
     final safeIdx = _selectedSearchIndex.clamp(0, items.length - 1);
     final scrollOffset =
         _searchScrollCtrl.hasClients ? _searchScrollCtrl.offset : 0.0;
-    const padH = 18.0;
-    const padTop = 8.0;
+    final padH = 18.0 * _s;
+    final padTop = 8.0 * _s;
     final top = padTop + safeIdx * _searchRowExtent - scrollOffset;
-    const rowH = 38.0;
+    final rowH = 38.0 * _s;
     final viewportH = surfaceObj.size.height;
     if (top + rowH <= 0 || top >= viewportH) {
       _searchBubbleCtrl.setRestingTarget(null);
@@ -349,7 +366,7 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
     _searchBubbleCtrl.setRestingTarget(
       LiquidBubbleTarget(
         rect: Rect.fromLTWH(padH, top, rowW, rowH),
-        borderRadius: 11.0,
+        borderRadius: 11.0 * _s,
         tintColor: const Color(0xFF0A84FF).withValues(alpha: 0.16),
         restingOnly: true,
       ),
@@ -362,9 +379,10 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
   }
 
   void _handleSearchControllerChanged() {
-    if (_isComposing) {
-      return;
-    }
+    // Search live even while an IME is composing: Flutter's TextEditingValue
+    // text already includes the raw Pinyin letters being composed (Microsoft
+    // Pinyin emits them with apostrophe separators such as `g'l'j's'q`), so
+    // Pinyin results update without waiting for a candidate commit.
     final next = _searchCtrl.text;
     if (next == _query) return;
     setState(() {
@@ -530,23 +548,22 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
 
   void _openContextMenuAt(Offset globalPosition, List<_StartMenuAction> actions) {
     if (actions.isEmpty) return;
+    final s = _s;
     final box = _panelRootKey.currentContext?.findRenderObject();
     Offset local = const Offset(40, 40);
-    Size panelSize = const Size(
-      LiquidStartMenu.panelWidth,
-      LiquidStartMenu.panelHeight,
-    );
+    Size panelSize = Size(_spec.width, _spec.height);
     if (box is RenderBox && box.hasSize) {
       local = box.globalToLocal(globalPosition);
       panelSize = box.size;
     }
-    const menuW = 186.0;
-    final menuH = 10.0 + actions.length * 30.0;
+    final menuW = 190.0 * s;
+    final menuH = (10.0 + 31.0 * actions.length) * s;
     final maxLeft = (panelSize.width - menuW - 8.0).clamp(8.0, 9999.0);
     final maxTop = (panelSize.height - menuH - 8.0).clamp(8.0, 9999.0);
     final left = local.dx.clamp(8.0, maxLeft);
     final top = local.dy.clamp(8.0, maxTop);
     _pinnedBubbleCtrl.clearHover();
+    _ctxMenuBubbleCtrl.clearHover();
     setState(() {
       _contextMenu = _StartContextMenuState(
         position: Offset(left, top),
@@ -829,21 +846,23 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
     final layout = _layout;
     if (layout.isEmpty || _dragIndex == null) return;
 
-    const padH = 18.0;
-    const padTop = 6.0;
-    const crossSpacing = 8.0;
-    const mainSpacing = 6.0;
+    final spec = _spec;
+    final padH = 18.0 * _s;
+    final padTop = 6.0 * _s;
+    final crossSpacing = 8.0 * _s;
+    final mainSpacing = 6.0 * _s;
+    final cols = spec.columns;
     final usableW = stackBox.size.width - padH * 2.0;
     if (usableW <= 10) return;
-    final cellW = (usableW - crossSpacing * 4.0) / 5.0;
-    final cellH = cellW / 1.04;
+    final cellW = (usableW - crossSpacing * (cols - 1)) / cols;
+    final cellH = cellW / spec.gridAspect;
     final strideX = cellW + crossSpacing;
     final strideY = cellH + mainSpacing;
     final gx = local.dx - padH;
     final gy = local.dy - padTop + _pinnedScrollCtrl.offset;
-    final col = (gx / strideX).floor().clamp(0, 4);
+    final col = (gx / strideX).floor().clamp(0, cols - 1);
     final row = (gy / strideY).floor().clamp(0, 999);
-    final cellIndex = row * 5 + col;
+    final cellIndex = row * cols + col;
     final dxInCell = gx - col * strideX;
     final dyInCell = gy - row * strideY;
 
@@ -1056,28 +1075,70 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
       final folderLow = app.folderName.toLowerCase();
       final stemLow = app.executableStem.toLowerCase();
       final combined = '$nameLow $aliasesLow $folderLow $stemLow';
-      if (!tokens.every(combined.contains)) {
-        continue;
+      final rawAll = tokens.every(combined.contains);
+
+      int? pinyinTier(String token) {
+        // IMEs like Microsoft Pinyin separate composed syllables with
+        // apostrophes (`wei'xin`); strip them (and similar separators) before
+        // comparing against toneless Pinyin.
+        final cleaned = token.replaceAll(RegExp(r"['\u2019\u002d]"), '');
+        final candidates = cleaned.isEmpty || cleaned == token
+            ? <String>[token]
+            : <String>[token, cleaned];
+        int? best;
+        void consider(int? tier) {
+          if (tier != null && (best == null || tier < best!)) {
+            best = tier;
+          }
+        }
+
+        for (final t in candidates) {
+          consider(PinyinSearch.score(app.name, t));
+          final aliasScore = PinyinSearch.score(app.searchAliases, t);
+          if (aliasScore != null) consider(aliasScore + 2);
+          final stemScore = PinyinSearch.score(app.executableStem, t);
+          if (stemScore != null) consider(stemScore + 2);
+          final folderScore = PinyinSearch.score(app.folderName, t);
+          if (folderScore != null) consider(folderScore + 3);
+        }
+        return best;
       }
 
       int score;
-      if (nameLow == q) {
-        score = 0;
-      } else if (nameLow.startsWith(q)) {
-        score = 1;
-      } else if (nameLow.contains(q)) {
-        score = 2;
-      } else if (aliasesLow == q ||
-          aliasesLow.startsWith(q) ||
-          stemLow == q ||
-          stemLow.startsWith(q)) {
-        score = 3;
-      } else if (aliasesLow.contains(q) || stemLow.contains(q)) {
-        score = 4;
-      } else if (folderLow.contains(q)) {
-        score = 5;
+      if (rawAll) {
+        if (nameLow == q) {
+          score = 0;
+        } else if (nameLow.startsWith(q)) {
+          score = 1;
+        } else if (nameLow.contains(q)) {
+          score = 2;
+        } else if (aliasesLow == q ||
+            aliasesLow.startsWith(q) ||
+            stemLow == q ||
+            stemLow.startsWith(q)) {
+          score = 3;
+        } else if (aliasesLow.contains(q) || stemLow.contains(q)) {
+          score = 4;
+        } else if (folderLow.contains(q)) {
+          score = 5;
+        } else {
+          score = 6;
+        }
       } else {
-        score = 6;
+        // Pinyin search: every whitespace token must match the full Pinyin or
+        // the initials of the app name / aliases / executable stem / folder.
+        int? bestTier;
+        var allMatched = true;
+        for (final token in tokens) {
+          final tier = pinyinTier(token);
+          if (tier == null) {
+            allMatched = false;
+            break;
+          }
+          if (bestTier == null || tier < bestTier) bestTier = tier;
+        }
+        if (!allMatched || bestTier == null) continue;
+        score = bestTier;
       }
       if (app.isAuxiliary) {
         score += 10;
@@ -1280,9 +1341,9 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
     // 1. Optional top '最近添加' section (up to 3 items, matching Windows 11).
     final recentTop = _recentInstalledApps.take(3).toList(growable: false);
     if (recentTop.isNotEmpty) {
-      addEntry(const _AllAppsHeaderEntry(label: '最近添加'));
+      addEntry(_AllAppsHeaderEntry(label: '最近添加', scale: _s));
       for (final app in recentTop) {
-        addEntry(_AllAppsAppEntry(app: app));
+        addEntry(_AllAppsAppEntry(app: app, scale: _s));
       }
     }
 
@@ -1332,6 +1393,7 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
                   folderName: folderName,
                   children: children,
                   expanded: _expandedFolders.contains(fKey),
+                  scale: _s,
                 ),
               );
         }
@@ -1387,6 +1449,7 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
           label: bucket,
           jumpKey: bucket,
           clickable: true,
+          scale: _s,
         ),
       );
 
@@ -1395,11 +1458,13 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
           addEntry(item);
           if (item.expanded) {
             for (final child in item.children) {
-              addEntry(_AllAppsAppEntry(app: child, indented: true));
+              addEntry(
+                _AllAppsAppEntry(app: child, indented: true, scale: _s),
+              );
             }
           }
         } else if (item is StartMenuAppItem) {
-          addEntry(_AllAppsAppEntry(app: item));
+          addEntry(_AllAppsAppEntry(app: item, scale: _s));
         }
       }
     }
@@ -1577,31 +1642,33 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
     final showLoading =
         (widget.isLoading || widget.data.isScanning) && widget.data.apps.isEmpty;
 
-    final resolvedWidth = widget.targetWidth ?? LiquidStartMenu.panelWidth;
-    final resolvedHeight = widget.targetHeight ?? LiquidStartMenu.panelHeight;
-    final resolvedRadius = widget.targetRadius ?? LiquidStartMenu.panelRadius;
+    final spec = _spec;
+    final s = spec.scale;
+    final resolvedWidth = widget.targetWidth ?? spec.width;
+    final resolvedHeight = widget.targetHeight ?? spec.height;
+    final resolvedRadius = widget.targetRadius ?? spec.radius;
     final needsScale =
-        (resolvedWidth - LiquidStartMenu.panelWidth).abs() > 0.5 ||
-            (resolvedHeight - LiquidStartMenu.panelHeight).abs() > 0.5;
+        (resolvedWidth - spec.width).abs() > 0.5 ||
+            (resolvedHeight - spec.height).abs() > 0.5;
 
     final panelBody = SizedBox(
-      width: LiquidStartMenu.panelWidth,
-      height: LiquidStartMenu.panelHeight,
+      width: spec.width,
+      height: spec.height,
       child: Stack(
         key: _panelRootKey,
         children: [
           Positioned.fill(
             child: Padding(
-        padding: const EdgeInsets.fromLTRB(0, 16, 0, 12),
+        padding: EdgeInsets.fromLTRB(0, 16 * s, 0, 12 * s),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             // Top Liquid Glass Search Input (invariant child structure for IME safety)
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 18),
+              padding: EdgeInsets.symmetric(horizontal: 18 * s),
               child: Container(
-                height: 40,
-                padding: const EdgeInsets.symmetric(horizontal: 13),
+                height: 40 * s,
+                padding: EdgeInsets.symmetric(horizontal: 13 * s),
                 decoration: BoxDecoration(
                   color: surfaceBg,
                   borderRadius: BorderRadius.circular(999),
@@ -1609,8 +1676,8 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
                 ),
                 child: Row(
                   children: [
-                    Icon(Icons.search_rounded, size: 18, color: subFg),
-                    const SizedBox(width: 9),
+                    Icon(Icons.search_rounded, size: 18 * s, color: subFg),
+                    SizedBox(width: 9 * s),
                     Expanded(
                       key: const ValueKey('start_menu_search_input_slot'),
                       child: TextField(
@@ -1619,13 +1686,13 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
                         focusNode: _searchFocus,
                         style: TextStyle(
                           color: fg,
-                          fontSize: 14,
+                          fontSize: 14 * s,
                           fontWeight: FontWeight.w500,
                         ),
                         cursorColor: accent,
                         decoration: InputDecoration(
-                          hintText: '搜索应用',
-                          hintStyle: TextStyle(color: subFg, fontSize: 13),
+                          hintText: '搜索应用 / 拼音',
+                          hintStyle: TextStyle(color: subFg, fontSize: 13 * s),
                           border: InputBorder.none,
                           isDense: true,
                           contentPadding: EdgeInsets.zero,
@@ -1655,7 +1722,7 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
                             cursor: SystemMouseCursors.click,
                             child: Icon(
                               Icons.close_rounded,
-                              size: 16,
+                              size: 16 * s,
                               color: subFg,
                             ),
                           ),
@@ -1666,11 +1733,11 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
                 ),
               ),
             ),
-            const SizedBox(height: 14),
+            SizedBox(height: 14 * s),
 
             // Section header & view toggle
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 18),
+              padding: EdgeInsets.symmetric(horizontal: 18 * s),
               child: Row(
                 children: [
                   Text(
@@ -1681,7 +1748,7 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
                             : (hasPinnedItems ? '已固定' : '常用应用')),
                     style: TextStyle(
                       color: fg,
-                      fontSize: 13,
+                      fontSize: 13 * s,
                       fontWeight: FontWeight.w700,
                     ),
                   ),
@@ -1697,9 +1764,9 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
                           _contextMenu = null;
                         }),
                         child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 5,
+                          padding: EdgeInsets.symmetric(
+                            horizontal: 10 * s,
+                            vertical: 5 * s,
                           ),
                           decoration: BoxDecoration(
                             color: surfaceBg,
@@ -1715,24 +1782,24 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
                               if (_showAllApps) ...[
                                 Icon(
                                   Icons.chevron_left_rounded,
-                                  size: 14,
+                                  size: 14 * s,
                                   color: fg,
                                 ),
-                                const SizedBox(width: 2),
+                                SizedBox(width: 2 * s),
                               ],
                               Text(
                                 _showAllApps ? '返回' : '所有应用',
                                 style: TextStyle(
                                   color: fg,
-                                  fontSize: 11.5,
+                                  fontSize: 11.5 * s,
                                   fontWeight: FontWeight.w500,
                                 ),
                               ),
                               if (!_showAllApps) ...[
-                                const SizedBox(width: 2),
+                                SizedBox(width: 2 * s),
                                 Icon(
                                   Icons.chevron_right_rounded,
-                                  size: 14,
+                                  size: 14 * s,
                                   color: fg,
                                 ),
                               ],
@@ -1744,7 +1811,7 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
                 ],
               ),
             ),
-            const SizedBox(height: 4),
+            SizedBox(height: 4 * s),
 
             // Main grid / All Apps (with A–Z grouping & jump grid) / Search list.
             // Scrollable areas span the full panel width with internal 18px
@@ -1789,11 +1856,11 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
                             if (recentApps.isNotEmpty) ...[
                               Container(
                                 height: 0.8,
-                                margin: const EdgeInsets.fromLTRB(
-                                  18,
+                                margin: EdgeInsets.fromLTRB(
+                                  18 * s,
                                   0,
-                                  18,
-                                  8,
+                                  18 * s,
+                                  8 * s,
                                 ),
                                 color: isDark
                                     ? Colors.white.withValues(alpha: 0.08)
@@ -1801,8 +1868,8 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
                                         .withValues(alpha: 0.07),
                               ),
                               Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 18,
+                                padding: EdgeInsets.symmetric(
+                                  horizontal: 18 * s,
                                 ),
                                 child: _buildRecentInstalledSection(
                                   items: recentApps,
@@ -1819,20 +1886,21 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
             // Bottom divider + User & Power bar
             Container(
               height: 0.8,
-              margin: const EdgeInsets.fromLTRB(18, 6, 18, 10),
+              margin: EdgeInsets.fromLTRB(18 * s, 6 * s, 18 * s, 10 * s),
               color: isDark
                   ? Colors.white.withValues(alpha: 0.10)
                   : const Color(0xFF0F172A).withValues(alpha: 0.08),
             ),
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 18),
+              padding: EdgeInsets.symmetric(horizontal: 18 * s),
               child: Row(
                 children: [
                   _StartUserAvatar(
                     avatarPath: widget.data.userAvatarPath,
                     userName: widget.data.userName,
+                    size: 28 * s,
                   ),
-                  const SizedBox(width: 9),
+                  SizedBox(width: 9 * s),
                   Expanded(
                     child: Text(
                       widget.data.userName,
@@ -1840,7 +1908,7 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         color: fg,
-                        fontSize: 12.8,
+                        fontSize: 12.8 * s,
                         fontWeight: FontWeight.w600,
                       ),
                     ),
@@ -1858,20 +1926,23 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
                           icon: Icons.lock_outline_rounded,
                           label: '锁定',
                           fg: subFg,
+                          scale: s,
                           onTap: () => _handlePowerTap('lock'),
                         ),
-                        const SizedBox(width: 4),
+                        SizedBox(width: 4 * s),
                         _StartFooterIcon(
                           id: 'sleep',
                           icon: Icons.bedtime_outlined,
                           label: '睡眠',
                           fg: subFg,
+                          scale: s,
                           onTap: () => _handlePowerTap('sleep'),
                         ),
-                        const SizedBox(width: 4),
+                        SizedBox(width: 4 * s),
                         _StartFooterIcon(
                           id: 'restart',
                           icon: Icons.restart_alt_rounded,
+                          scale: s,
                           label: _confirmingPower ==
                                   (widget.updatePending
                                       ? 'updateAndRestart'
@@ -1897,10 +1968,11 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
                             requiresConfirm: true,
                           ),
                         ),
-                        const SizedBox(width: 4),
+                        SizedBox(width: 4 * s),
                         _StartFooterIcon(
                           id: 'shutdown',
                           icon: Icons.power_settings_new_rounded,
+                          scale: s,
                           label: _confirmingPower ==
                                   (widget.updatePending
                                       ? 'updateAndShutdown'
@@ -2116,6 +2188,8 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
       );
     }
 
+    final spec = _spec;
+    final s = spec.scale;
     return ClipRect(
       child: LiquidBubbleSurface(
         controller: _pinnedBubbleCtrl,
@@ -2124,12 +2198,12 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
         clampToSurface: false,
         child: GridView.builder(
           controller: _pinnedScrollCtrl,
-          padding: const EdgeInsets.fromLTRB(18, 6, 18, 14),
-          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: 5,
-            mainAxisSpacing: 6,
-            crossAxisSpacing: 8,
-            childAspectRatio: 1.04,
+          padding: EdgeInsets.fromLTRB(18 * s, 6 * s, 18 * s, 14 * s),
+          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: spec.columns,
+            mainAxisSpacing: 6 * s,
+            crossAxisSpacing: 8 * s,
+            childAspectRatio: spec.gridAspect,
           ),
           itemCount: count,
           itemBuilder: (context, idx) {
@@ -2140,7 +2214,8 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
                 id: 'pin_${w.effectiveGroupKey}_$idx',
                 name: name,
                 fg: fg,
-                icon: _buildTaskbarPinnedIcon(w.iconSlot, 30, name, fg),
+                scale: s,
+                icon: _buildTaskbarPinnedIcon(w.iconSlot, 30 * s, name, fg),
                 onTap: () => _launchPinnedWindow(w, name),
               );
             }
@@ -2149,7 +2224,8 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
               id: 'fb_${app.effectiveId}_$idx',
               name: app.name,
               fg: fg,
-              icon: _buildStartAppIcon(app, 30, fg),
+              scale: s,
+              icon: _buildStartAppIcon(app, 30 * s, fg),
               onTap: () => _launchStartApp(app),
             );
           },
@@ -2165,15 +2241,18 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
     required Color subFg,
     required Color accent,
   }) {
-    const padH = 18.0;
-    const padTop = 6.0;
-    const crossSpacing = 8.0;
-    const mainSpacing = 6.0;
+    final spec = _spec;
+    final s = spec.scale;
+    final padH = 18.0 * s;
+    final padTop = 6.0 * s;
+    final crossSpacing = 8.0 * s;
+    final mainSpacing = 6.0 * s;
+    final cols = spec.columns;
     return LayoutBuilder(
       builder: (context, constraints) {
         final usableW = constraints.maxWidth - padH * 2.0;
-        final cellW = (usableW - crossSpacing * 4.0) / 5.0;
-        final cellH = cellW / 1.04;
+        final cellW = (usableW - crossSpacing * (cols - 1)) / cols;
+        final cellH = cellW / spec.gridAspect;
         final dragIndex = _dragIndex;
         return Stack(
           key: _pinnedStackKey,
@@ -2182,12 +2261,12 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
             Positioned.fill(
               child: GridView.builder(
                 controller: _pinnedScrollCtrl,
-                padding: const EdgeInsets.fromLTRB(padH, padTop, padH, 14),
-                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: 5,
+                padding: EdgeInsets.fromLTRB(padH, padTop, padH, 14 * s),
+                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: cols,
                   mainAxisSpacing: mainSpacing,
                   crossAxisSpacing: crossSpacing,
-                  childAspectRatio: 1.04,
+                  childAspectRatio: spec.gridAspect,
                 ),
                 itemCount: layout.length,
                 itemBuilder: (context, idx) {
@@ -2227,10 +2306,10 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
                           color: isDark
                               ? Colors.white.withValues(alpha: 0.08)
                               : Colors.white.withValues(alpha: 0.55),
-                          borderRadius: BorderRadius.circular(14),
+                          borderRadius: BorderRadius.circular(14 * s),
                           border: Border.all(
                             color: accent.withValues(alpha: 0.55),
-                            width: 1.1,
+                            width: 1.1 * s,
                           ),
                         ),
                         child: _buildTileVisual(
@@ -2258,12 +2337,15 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
     double cellH,
     Color accent,
   ) {
-    const padH = 18.0;
-    const padTop = 6.0;
-    const crossSpacing = 8.0;
-    const mainSpacing = 6.0;
-    final row = index ~/ 5;
-    final col = index % 5;
+    final spec = _spec;
+    final s = spec.scale;
+    final padH = 18.0 * s;
+    final padTop = 6.0 * s;
+    final crossSpacing = 8.0 * s;
+    final mainSpacing = 6.0 * s;
+    final cols = spec.columns;
+    final row = index ~/ cols;
+    final col = index % cols;
     final scroll =
         _pinnedScrollCtrl.hasClients ? _pinnedScrollCtrl.offset : 0.0;
     final left = padH + col * (cellW + crossSpacing);
@@ -2277,10 +2359,10 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
         child: DecoratedBox(
           decoration: BoxDecoration(
             color: accent.withValues(alpha: 0.09),
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(14 * s),
             border: Border.all(
               color: accent.withValues(alpha: 0.55),
-              width: 1.2,
+              width: 1.2 * s,
             ),
           ),
         ),
@@ -2328,12 +2410,14 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
     final isDragging = interactive && _dragKey == entry.key;
     final isMergeHover = interactive && _hoverMergeKey == entry.key;
     final isPopping = interactive && _poppingKey == entry.key;
+    final s = _s;
     if (entry is StartPinnedApp) {
       final app = entry.app;
       return _LayoutAppTile(
         id: 'lpin_${app.effectiveId}_$index',
         app: app,
-        icon: _buildStartAppIcon(app, 30, fg),
+        icon: _buildStartAppIcon(app, 30 * s, fg),
+        scale: s,
         fg: fg,
         dimmed: isDragging,
         highlighted: isMergeHover,
@@ -2350,12 +2434,13 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
     if (entry is StartPinnedFolder) {
       final previewIcons = <Widget>[
         for (final child in entry.apps.take(4))
-          _buildStartAppIcon(child, 14, fg),
+          _buildStartAppIcon(child, 14 * s, fg),
       ];
       return _LayoutFolderTile(
         id: 'lfolder_${entry.folderId}_$index',
         folder: entry,
         previewIcons: previewIcons,
+        scale: s,
         fg: fg,
         dimmed: isDragging,
         highlighted: isMergeHover,
@@ -2387,8 +2472,10 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
     required Color subFg,
     required Color accent,
   }) {
+    final spec = _spec;
+    final s = spec.scale;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(18, 2, 18, 8),
+      padding: EdgeInsets.fromLTRB(18 * s, 2 * s, 18 * s, 8 * s),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
@@ -2398,9 +2485,10 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
                 icon: Icons.arrow_back_rounded,
                 label: '返回',
                 fg: accent,
+                scale: s,
                 onTap: _closeFolder,
               ),
-              const SizedBox(width: 8),
+              SizedBox(width: 8 * s),
               Expanded(
                 child: Text(
                   folder.name,
@@ -2408,7 +2496,7 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: fg,
-                    fontSize: 14,
+                    fontSize: 14 * s,
                     fontWeight: FontWeight.w700,
                   ),
                 ),
@@ -2417,26 +2505,28 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
                 icon: Icons.drive_file_rename_outline_rounded,
                 label: '重命名',
                 fg: subFg,
+                scale: s,
                 onTap: () => _startRenameFolder(folder),
               ),
-              const SizedBox(width: 6),
+              SizedBox(width: 6 * s),
               _FolderHeaderButton(
                 icon: Icons.folder_delete_outlined,
                 label: '解散',
                 fg: subFg,
+                scale: s,
                 onTap: () => _dissolveFolder(folder),
               ),
             ],
           ),
-          const SizedBox(height: 6),
+          SizedBox(height: 6 * s),
           Expanded(
             child: GridView.builder(
-              padding: const EdgeInsets.fromLTRB(6, 8, 6, 14),
-              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: 4,
-                mainAxisSpacing: 4,
-                crossAxisSpacing: 6,
-                childAspectRatio: 0.92,
+              padding: EdgeInsets.fromLTRB(6 * s, 8 * s, 6 * s, 14 * s),
+              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: spec.folderColumns,
+                mainAxisSpacing: 4 * s,
+                crossAxisSpacing: 6 * s,
+                childAspectRatio: spec.folderAspect,
               ),
               itemCount: folder.apps.length,
               itemBuilder: (context, idx) {
@@ -2444,7 +2534,8 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
                 return _LayoutAppTile(
                   id: 'folder_app_${app.effectiveId}_$idx',
                   app: app,
-                  icon: _buildStartAppIcon(app, 36, fg),
+                  icon: _buildStartAppIcon(app, 38 * s, fg),
+                  scale: s,
                   fg: fg,
                   dimmed: false,
                   highlighted: false,
@@ -2475,9 +2566,7 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
     required Color surfaceBorder,
   }) {
     final menu = _contextMenu!;
-    final bg = isDark
-        ? const Color(0xFF1B1F2A).withValues(alpha: 0.95)
-        : Colors.white.withValues(alpha: 0.95);
+    final s = _s;
     return Positioned.fill(
       child: Stack(
         children: <Widget>[
@@ -2491,37 +2580,34 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
           Positioned(
             left: menu.position.dx,
             top: menu.position.dy,
-            width: 186,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                color: bg,
-                borderRadius: BorderRadius.circular(13),
-                border: Border.all(color: surfaceBorder, width: 0.8),
-                boxShadow: <BoxShadow>[
-                  BoxShadow(
-                    color: Colors.black.withValues(
-                      alpha: isDark ? 0.42 : 0.16,
-                    ),
-                    blurRadius: 22,
-                    offset: const Offset(0, 8),
-                  ),
-                ],
-              ),
+            width: 190 * s,
+            child: _StartGlassSurface(
+              isDark: isDark,
+              radius: 15 * s,
+              blurSigma: 18.0,
               child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  vertical: 5,
-                  horizontal: 5,
+                padding: EdgeInsets.symmetric(
+                  vertical: 5 * s,
+                  horizontal: 5 * s,
                 ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    for (final action in menu.actions)
-                      _StartContextMenuRow(
-                        action: action,
-                        fg: fg,
-                        subFg: subFg,
-                      ),
-                  ],
+                child: LiquidBubbleSurface(
+                  controller: _ctxMenuBubbleCtrl,
+                  isDarkGlass: isDark,
+                  preset: LiquidBubblePreset.textRow,
+                  clampToSurface: false,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      for (var i = 0; i < menu.actions.length; i++)
+                        _StartContextMenuRow(
+                          id: 'start_ctx_${menu.actions[i].label}_$i',
+                          action: menu.actions[i],
+                          fg: fg,
+                          subFg: subFg,
+                          scale: s,
+                        ),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -2540,6 +2626,7 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
     required Color accent,
   }) {
     final ren = _renameFolder!;
+    final s = _s;
     return Positioned.fill(
       child: Stack(
         children: <Widget>[
@@ -2553,87 +2640,85 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
             ),
           ),
           Center(
-            child: Container(
-              width: 286,
-              padding: const EdgeInsets.fromLTRB(16, 14, 14, 12),
-              decoration: BoxDecoration(
-                color: isDark
-                    ? const Color(0xFF1B1F2A).withValues(alpha: 0.97)
-                    : Colors.white.withValues(alpha: 0.97),
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: surfaceBorder, width: 0.8),
-                boxShadow: <BoxShadow>[
-                  BoxShadow(
-                    color: Colors.black.withValues(
-                      alpha: isDark ? 0.45 : 0.18,
-                    ),
-                    blurRadius: 26,
-                    offset: const Offset(0, 10),
+            child: SizedBox(
+              width: 286 * s,
+              child: _StartGlassSurface(
+                isDark: isDark,
+                radius: 16 * s,
+                blurSigma: 16.0,
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(
+                    16 * s,
+                    14 * s,
+                    14 * s,
+                    12 * s,
                   ),
-                ],
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: <Widget>[
-                  Text(
-                    '重命名文件夹',
-                    style: TextStyle(
-                      color: fg,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  Container(
-                    height: 36,
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    alignment: Alignment.centerLeft,
-                    decoration: BoxDecoration(
-                      color: surfaceBg,
-                      borderRadius: BorderRadius.circular(9),
-                      border: Border.all(color: surfaceBorder, width: 0.8),
-                    ),
-                    child: TextField(
-                      controller: ren.controller,
-                      autofocus: true,
-                      maxLength: 24,
-                      style: TextStyle(
-                        color: fg,
-                        fontSize: 13,
-                        fontWeight: FontWeight.w500,
-                      ),
-                      cursorColor: accent,
-                      decoration: InputDecoration(
-                        hintText: '文件夹名称',
-                        hintStyle: TextStyle(color: subFg, fontSize: 12.5),
-                        border: InputBorder.none,
-                        isDense: true,
-                        counterText: '',
-                        contentPadding: EdgeInsets.zero,
-                      ),
-                      onSubmitted: (_) => _confirmRenameFolder(),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.end,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: <Widget>[
-                      _RenameDialogButton(
-                        label: '取消',
-                        fg: subFg,
-                        onTap: _cancelRenameFolder,
+                      Text(
+                        '重命名文件夹',
+                        style: TextStyle(
+                          color: fg,
+                          fontSize: 13 * s,
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
-                      const SizedBox(width: 8),
-                      _RenameDialogButton(
-                        label: '确定',
-                        fg: Colors.white,
-                        background: accent,
-                        onTap: _confirmRenameFolder,
+                      SizedBox(height: 10 * s),
+                      Container(
+                        height: 36 * s,
+                        padding: EdgeInsets.symmetric(horizontal: 10 * s),
+                        alignment: Alignment.centerLeft,
+                        decoration: BoxDecoration(
+                          color: surfaceBg,
+                          borderRadius: BorderRadius.circular(9 * s),
+                          border: Border.all(color: surfaceBorder, width: 0.8),
+                        ),
+                        child: TextField(
+                          controller: ren.controller,
+                          autofocus: true,
+                          maxLength: 24,
+                          style: TextStyle(
+                            color: fg,
+                            fontSize: 13 * s,
+                            fontWeight: FontWeight.w500,
+                          ),
+                          cursorColor: accent,
+                          decoration: InputDecoration(
+                            hintText: '文件夹名称',
+                            hintStyle: TextStyle(color: subFg, fontSize: 12.5 * s),
+                            border: InputBorder.none,
+                            isDense: true,
+                            counterText: '',
+                            contentPadding: EdgeInsets.zero,
+                          ),
+                          onSubmitted: (_) => _confirmRenameFolder(),
+                        ),
+                      ),
+                      SizedBox(height: 12 * s),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.end,
+                        children: <Widget>[
+                          _RenameDialogButton(
+                            label: '取消',
+                            fg: subFg,
+                            scale: s,
+                            onTap: _cancelRenameFolder,
+                          ),
+                          SizedBox(width: 8 * s),
+                          _RenameDialogButton(
+                            label: '确定',
+                            fg: Colors.white,
+                            scale: s,
+                            background: accent,
+                            onTap: _confirmRenameFolder,
+                          ),
+                        ],
                       ),
                     ],
                   ),
-                ],
+                ),
               ),
             ),
           ),
@@ -2650,6 +2735,7 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
   }) {
     final row1 = items.take(2).toList(growable: false);
     final row2 = items.skip(2).take(2).toList(growable: false);
+    final s = _s;
 
     Widget buildRow(List<StartMenuAppItem> pair, int rowOffset) {
       return Row(
@@ -2662,7 +2748,8 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
               isDark: isDark,
               fg: fg,
               subFg: subFg,
-              icon: _buildStartAppIcon(pair[0], 26, fg),
+              scale: s,
+              icon: _buildStartAppIcon(pair[0], 26 * s, fg),
               onTap: () => _launchStartApp(pair[0]),
               onSecondaryTapUp: (d) => _openContextMenuAt(
                 d.globalPosition,
@@ -2673,7 +2760,7 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
               ),
             ),
           ),
-          const SizedBox(width: 8),
+          SizedBox(width: 8 * s),
           Expanded(
             child: pair.length > 1
                 ? _RecentAppTile(
@@ -2683,7 +2770,8 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
                     isDark: isDark,
                     fg: fg,
                     subFg: subFg,
-                    icon: _buildStartAppIcon(pair[1], 26, fg),
+                    scale: s,
+                    icon: _buildStartAppIcon(pair[1], 26 * s, fg),
                     onTap: () => _launchStartApp(pair[1]),
                     onSecondaryTapUp: (d) => _openContextMenuAt(
                       d.globalPosition,
@@ -2704,12 +2792,12 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
       mainAxisSize: MainAxisSize.min,
       children: [
         Padding(
-          padding: const EdgeInsets.only(bottom: 7),
+          padding: EdgeInsets.only(bottom: 7 * s),
           child: Text(
             '最近安装',
             style: TextStyle(
               color: fg,
-              fontSize: 13,
+              fontSize: 13 * s,
               fontWeight: FontWeight.w700,
             ),
           ),
@@ -2723,7 +2811,7 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
             children: [
               if (row1.isNotEmpty) buildRow(row1, 0),
               if (row2.isNotEmpty) ...[
-                const SizedBox(height: 6),
+                SizedBox(height: 6 * s),
                 buildRow(row2, 2),
               ],
             ],
@@ -2746,12 +2834,13 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
       return _buildLoadingView(subFg, accent);
     }
 
+    final s = _s;
     final plan = _buildAllAppsPlan();
     if (plan.entries.isEmpty) {
       return Center(
         child: Text(
           '未找到匹配的应用',
-          style: TextStyle(color: subFg, fontSize: 13),
+          style: TextStyle(color: subFg, fontSize: 13 * s),
         ),
       );
     }
@@ -2780,7 +2869,7 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
           radius: const Radius.circular(999),
           child: ListView.builder(
             controller: _allAppsScrollCtrl,
-            padding: const EdgeInsets.fromLTRB(18, 8, 18, 16),
+            padding: EdgeInsets.fromLTRB(18 * s, 8 * s, 18 * s, 16 * s),
             itemCount: plan.entries.length,
             itemBuilder: (context, idx) {
               final entry = plan.entries[idx];
@@ -2794,6 +2883,7 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
                     fg: fg,
                     subFg: subFg,
                     accent: accent,
+                    scale: s,
                     onTap: entry.clickable
                         ? () => setState(() => _showLetterJumpGrid = true)
                         : null,
@@ -2807,6 +2897,7 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
                     isDark: isDark,
                     fg: fg,
                     subFg: subFg,
+                    scale: s,
                     onToggle: () => setState(() {
                       if (_expandedFolders.contains(entry.folderKey)) {
                         _expandedFolders.remove(entry.folderKey);
@@ -2819,7 +2910,9 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
                   final app = entry.app;
                   final canPin = _canPinStartApp(app);
                   row = Padding(
-                    padding: EdgeInsets.only(left: entry.indented ? 18.0 : 0.0),
+                    padding: EdgeInsets.only(
+                      left: entry.indented ? 18.0 * s : 0.0,
+                    ),
                     child: _StartListRow(
                       id: 'app_${app.effectiveId}_$idx',
                       name: app.name,
@@ -2827,9 +2920,10 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
                       fg: fg,
                       accent: accent,
                       highlighted: false,
+                      scale: s,
                       icon: _buildStartAppIcon(
                         app,
-                        entry.indented ? 20 : 22,
+                        (entry.indented ? 20 : 22) * s,
                         fg,
                       ),
                       canPin: canPin,
@@ -2867,13 +2961,15 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
     required Color accent,
   }) {
     final pillBase = isDark ? Colors.white : const Color(0xFF0F172A);
+    final s = _s;
+    final spec = _spec;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(18, 6, 18, 0),
+      padding: EdgeInsets.fromLTRB(18 * s, 6 * s, 18 * s, 0),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Padding(
-            padding: const EdgeInsets.only(bottom: 10),
+            padding: EdgeInsets.only(bottom: 10 * s),
             child: Row(
               mainAxisAlignment: MainAxisAlignment.end,
               children: [
@@ -2883,9 +2979,9 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
                     behavior: HitTestBehavior.opaque,
                     onTap: () => setState(() => _showLetterJumpGrid = false),
                     child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 9,
-                        vertical: 4,
+                      padding: EdgeInsets.symmetric(
+                        horizontal: 9 * s,
+                        vertical: 4 * s,
                       ),
                       decoration: BoxDecoration(
                         color: surfaceBg,
@@ -2896,7 +2992,7 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
                         '返回',
                         style: TextStyle(
                           color: fg,
-                          fontSize: 11,
+                          fontSize: 11 * s,
                           fontWeight: FontWeight.w500,
                         ),
                       ),
@@ -2913,10 +3009,10 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
               preset: LiquidBubblePreset.iconGrid,
               child: GridView.builder(
                 physics: const NeverScrollableScrollPhysics(),
-                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: 7,
-                  mainAxisSpacing: 8,
-                  crossAxisSpacing: 8,
+                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: spec.letterColumns,
+                  mainAxisSpacing: 8 * s,
+                  crossAxisSpacing: 8 * s,
                   childAspectRatio: 1.18,
                 ),
                 itemCount: _kAlphabetBuckets.length,
@@ -2930,6 +3026,7 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
                     fg: fg,
                     accent: accent,
                     pillBase: pillBase,
+                    scale: s,
                     onTap: available ? () => _jumpToBucket(bucket, plan) : null,
                   );
                 },
@@ -2952,11 +3049,12 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
     if (showLoading) {
       return _buildLoadingView(subFg, accent);
     }
+    final s = _s;
     if (items.isEmpty) {
       return Center(
         child: Text(
           '未找到匹配的应用',
-          style: TextStyle(color: subFg, fontSize: 13),
+          style: TextStyle(color: subFg, fontSize: 13 * s),
         ),
       );
     }
@@ -2975,22 +3073,23 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
           radius: const Radius.circular(999),
           child: ListView.builder(
             controller: _searchScrollCtrl,
-            padding: const EdgeInsets.fromLTRB(18, 8, 18, 16),
+            padding: EdgeInsets.fromLTRB(18 * s, 8 * s, 18 * s, 16 * s),
             itemExtent: _searchRowExtent,
             itemCount: items.length,
             itemBuilder: (context, idx) {
               final app = items[idx];
               final canPin = _canPinStartApp(app);
               return Padding(
-                padding: const EdgeInsets.only(bottom: 3),
+                padding: EdgeInsets.only(bottom: 3 * s),
                 child: _StartListRow(
                   id: 'search_${app.effectiveId}_$idx',
                   name: app.name,
-                  height: 38.0,
+                  height: 38.0 * s,
                   fg: fg,
                   accent: accent,
                   highlighted: idx == safeSelected,
-                  icon: _buildStartAppIcon(app, 22, fg),
+                  scale: s,
+                  icon: _buildStartAppIcon(app, 22 * s, fg),
                   canPin: canPin,
                   onTap: () => _launchStartApp(app),
                   onPin: canPin ? () => _pinStartApp(app) : null,
@@ -3019,6 +3118,7 @@ class _StartSectionHeader extends StatefulWidget {
     required this.fg,
     required this.subFg,
     required this.accent,
+    this.scale = 1.0,
     this.onTap,
   });
 
@@ -3028,6 +3128,7 @@ class _StartSectionHeader extends StatefulWidget {
   final Color fg;
   final Color subFg;
   final Color accent;
+  final double scale;
   final VoidCallback? onTap;
 
   @override
@@ -3039,10 +3140,11 @@ class _StartSectionHeaderState extends State<_StartSectionHeader> {
 
   @override
   Widget build(BuildContext context) {
+    final s = widget.scale;
     final pill = Padding(
       padding: EdgeInsets.symmetric(
-        horizontal: widget.clickable ? 8 : 6,
-        vertical: 3,
+        horizontal: (widget.clickable ? 8 : 6) * s,
+        vertical: 3 * s,
       ),
       child: Text(
         widget.label,
@@ -3050,7 +3152,7 @@ class _StartSectionHeaderState extends State<_StartSectionHeader> {
           color: widget.clickable
               ? (_hovered ? widget.accent : widget.fg)
               : widget.subFg,
-          fontSize: widget.clickable ? 12.5 : 11.5,
+          fontSize: (widget.clickable ? 12.5 : 11.5) * s,
           fontWeight: FontWeight.w700,
           height: 1.1,
         ),
@@ -3064,7 +3166,7 @@ class _StartSectionHeaderState extends State<_StartSectionHeader> {
       alignment: Alignment.centerLeft,
       child: LiquidBubbleItem(
         id: widget.id,
-        borderRadius: 8.0,
+        borderRadius: 8.0 * s,
         onHoverChanged: (v) => setState(() => _hovered = v),
         onTap: widget.onTap,
         child: pill,
@@ -3083,6 +3185,7 @@ class _StartFolderRow extends StatelessWidget {
     required this.fg,
     required this.subFg,
     required this.onToggle,
+    this.scale = 1.0,
   });
 
   final String id;
@@ -3092,34 +3195,36 @@ class _StartFolderRow extends StatelessWidget {
   final bool isDark;
   final Color fg;
   final Color subFg;
+  final double scale;
   final VoidCallback onToggle;
 
   @override
   Widget build(BuildContext context) {
     final pillBase = isDark ? Colors.white : const Color(0xFF0F172A);
+    final s = scale;
     final bg = expanded
         ? pillBase.withValues(alpha: isDark ? 0.06 : 0.04)
         : Colors.transparent;
 
     return LiquidBubbleItem(
       id: id,
-      borderRadius: 11.0,
+      borderRadius: 11.0 * s,
       onTap: onToggle,
       child: Container(
-        height: 38,
-        padding: const EdgeInsets.symmetric(horizontal: 10),
+        height: 38 * s,
+        padding: EdgeInsets.symmetric(horizontal: 10 * s),
         decoration: BoxDecoration(
           color: bg,
-          borderRadius: BorderRadius.circular(11),
+          borderRadius: BorderRadius.circular(11 * s),
         ),
         child: Row(
           children: [
             Icon(
               expanded ? Icons.folder_open_rounded : Icons.folder_rounded,
-              size: 21,
+              size: 21 * s,
               color: const Color(0xFFF59E0B),
             ),
-            const SizedBox(width: 11),
+            SizedBox(width: 11 * s),
             Expanded(
               child: Text(
                 folderName,
@@ -3127,7 +3232,7 @@ class _StartFolderRow extends StatelessWidget {
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   color: fg,
-                  fontSize: 12.8,
+                  fontSize: 12.8 * s,
                   fontWeight: FontWeight.w600,
                 ),
               ),
@@ -3136,17 +3241,17 @@ class _StartFolderRow extends StatelessWidget {
               '$itemCount',
               style: TextStyle(
                 color: subFg.withValues(alpha: 0.78),
-                fontSize: 11,
+                fontSize: 11 * s,
                 fontWeight: FontWeight.w500,
               ),
             ),
-            const SizedBox(width: 4),
+            SizedBox(width: 4 * s),
             AnimatedRotation(
               turns: expanded ? 0.5 : 0.0,
               duration: const Duration(milliseconds: 140),
               child: Icon(
                 Icons.keyboard_arrow_down_rounded,
-                size: 16,
+                size: 16 * s,
                 color: subFg,
               ),
             ),
@@ -3165,6 +3270,7 @@ class _LetterJumpTile extends StatefulWidget {
     required this.fg,
     required this.accent,
     required this.pillBase,
+    this.scale = 1.0,
     this.onTap,
   });
 
@@ -3174,6 +3280,7 @@ class _LetterJumpTile extends StatefulWidget {
   final Color fg;
   final Color accent;
   final Color pillBase;
+  final double scale;
   final VoidCallback? onTap;
 
   @override
@@ -3196,13 +3303,13 @@ class _LetterJumpTileState extends State<_LetterJumpTile> {
       alignment: Alignment.center,
       decoration: BoxDecoration(
         color: bg,
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(12 * widget.scale),
       ),
       child: Text(
         widget.label,
         style: TextStyle(
           color: textColor,
-          fontSize: 15,
+          fontSize: 15 * widget.scale,
           fontWeight: widget.available ? FontWeight.w700 : FontWeight.w500,
         ),
       ),
@@ -3213,7 +3320,7 @@ class _LetterJumpTileState extends State<_LetterJumpTile> {
     }
     return LiquidBubbleItem(
       id: 'letter_${widget.label}',
-      borderRadius: 12.0,
+      borderRadius: 12.0 * widget.scale,
       tintColor: widget.accent.withValues(alpha: widget.isDark ? 0.24 : 0.14),
       hoverScale: 1.08,
       onHoverChanged: (v) => setState(() => _hovered = v),
@@ -3230,6 +3337,7 @@ class _StartGridTile extends StatefulWidget {
     required this.fg,
     required this.icon,
     required this.onTap,
+    this.scale = 1.0,
   });
 
   final String id;
@@ -3237,6 +3345,7 @@ class _StartGridTile extends StatefulWidget {
   final Color fg;
   final Widget icon;
   final VoidCallback onTap;
+  final double scale;
 
   @override
   State<_StartGridTile> createState() => _StartGridTileState();
@@ -3247,18 +3356,19 @@ class _StartGridTileState extends State<_StartGridTile> {
 
   @override
   Widget build(BuildContext context) {
+    final s = widget.scale;
     return LiquidBubbleItem(
       id: widget.id,
-      borderRadius: 14.0,
+      borderRadius: 14.0 * s,
       // Expand bubble slightly outward while keeping generous 10px horizontal
       // label inset so long app names sit >=12px clear of the curved meniscus
       // lip (eliminating dark-glyph edge-refraction smears) and only the icon
       // lifts smoothly on hover.
-      expansion: const EdgeInsets.symmetric(horizontal: 2.0, vertical: 1.0),
+      expansion: EdgeInsets.symmetric(horizontal: 2.0 * s, vertical: 1.0 * s),
       onHoverChanged: (v) => setState(() => _hovered = v),
       onTap: widget.onTap,
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        padding: EdgeInsets.symmetric(horizontal: 10 * s, vertical: 6 * s),
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
@@ -3268,7 +3378,7 @@ class _StartGridTileState extends State<_StartGridTile> {
               curve: Curves.easeOutCubic,
               child: widget.icon,
             ),
-            const SizedBox(height: 6),
+            SizedBox(height: 6 * s),
             Text(
               widget.name,
               maxLines: 2,
@@ -3276,7 +3386,7 @@ class _StartGridTileState extends State<_StartGridTile> {
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 color: widget.fg,
-                fontSize: 10.8,
+                fontSize: 10.8 * s,
                 fontWeight: FontWeight.w500,
                 height: 1.16,
               ),
@@ -3299,6 +3409,7 @@ class _RecentAppTile extends StatelessWidget {
     required this.icon,
     required this.onTap,
     this.onSecondaryTapUp,
+    this.scale = 1.0,
   });
 
   final String id;
@@ -3310,26 +3421,28 @@ class _RecentAppTile extends StatelessWidget {
   final Widget icon;
   final VoidCallback onTap;
   final GestureTapUpCallback? onSecondaryTapUp;
+  final double scale;
 
   @override
   Widget build(BuildContext context) {
     final pillBase = isDark ? Colors.white : const Color(0xFF0F172A);
+    final s = scale;
     return LiquidBubbleItem(
       id: id,
-      borderRadius: 12.0,
+      borderRadius: 12.0 * s,
       onTap: onTap,
       onSecondaryTapUp: onSecondaryTapUp,
       child: Container(
-        height: 44,
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        height: 44 * s,
+        padding: EdgeInsets.symmetric(horizontal: 10 * s, vertical: 6 * s),
         decoration: BoxDecoration(
           color: pillBase.withValues(alpha: isDark ? 0.04 : 0.03),
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(12 * s),
         ),
         child: Row(
           children: [
             icon,
-            const SizedBox(width: 10),
+            SizedBox(width: 10 * s),
             Expanded(
               child: Column(
                 mainAxisAlignment: MainAxisAlignment.center,
@@ -3341,20 +3454,20 @@ class _RecentAppTile extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       color: fg,
-                      fontSize: 12,
+                      fontSize: 12 * s,
                       fontWeight: FontWeight.w600,
                       height: 1.15,
                     ),
                   ),
                   if (subtitle.isNotEmpty) ...[
-                    const SizedBox(height: 2),
+                    SizedBox(height: 2 * s),
                     Text(
                       subtitle,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         color: subFg,
-                        fontSize: 11,
+                        fontSize: 11 * s,
                         fontWeight: FontWeight.w500,
                         height: 1.1,
                       ),
@@ -3381,6 +3494,7 @@ class _StartListRow extends StatefulWidget {
     required this.canPin,
     required this.onTap,
     this.height = 38,
+    this.scale = 1.0,
     this.onPin,
     this.onSecondaryTapUp,
   });
@@ -3394,6 +3508,7 @@ class _StartListRow extends StatefulWidget {
   final Widget icon;
   final bool canPin;
   final VoidCallback onTap;
+  final double scale;
   final VoidCallback? onPin;
   final GestureTapUpCallback? onSecondaryTapUp;
 
@@ -3406,9 +3521,10 @@ class _StartListRowState extends State<_StartListRow> {
 
   @override
   Widget build(BuildContext context) {
+    final s = widget.scale;
     return LiquidBubbleItem(
       id: widget.id,
-      borderRadius: 11.0,
+      borderRadius: 11.0 * s,
       tintColor:
           widget.highlighted ? widget.accent.withValues(alpha: 0.18) : null,
       onHoverChanged: (v) => setState(() => _hovered = v),
@@ -3417,11 +3533,11 @@ class _StartListRowState extends State<_StartListRow> {
       child: SizedBox(
         height: widget.height,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10),
+          padding: EdgeInsets.symmetric(horizontal: 10 * s),
           child: Row(
             children: [
               widget.icon,
-              const SizedBox(width: 11),
+              SizedBox(width: 11 * s),
               Expanded(
                 child: Text(
                   widget.name,
@@ -3429,7 +3545,7 @@ class _StartListRowState extends State<_StartListRow> {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: widget.fg,
-                    fontSize: 12.8,
+                    fontSize: 12.8 * s,
                     fontWeight: (widget.highlighted || _hovered)
                         ? FontWeight.w600
                         : FontWeight.w500,
@@ -3441,19 +3557,19 @@ class _StartListRowState extends State<_StartListRow> {
                   behavior: HitTestBehavior.opaque,
                   onTap: widget.onPin,
                   child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 7,
-                      vertical: 3,
+                    padding: EdgeInsets.symmetric(
+                      horizontal: 7 * s,
+                      vertical: 3 * s,
                     ),
                     decoration: BoxDecoration(
                       color: widget.accent.withValues(alpha: 0.16),
-                      borderRadius: BorderRadius.circular(7),
+                      borderRadius: BorderRadius.circular(7 * s),
                     ),
                     child: Text(
                       '固定',
                       style: TextStyle(
                         color: widget.accent,
-                        fontSize: 10.5,
+                        fontSize: 10.5 * s,
                         fontWeight: FontWeight.w600,
                       ),
                     ),
@@ -3476,6 +3592,7 @@ class _StartFooterIcon extends StatefulWidget {
     required this.onTap,
     this.activeHighlight = false,
     this.destructive = false,
+    this.scale = 1.0,
   });
 
   final String id;
@@ -3485,6 +3602,7 @@ class _StartFooterIcon extends StatefulWidget {
   final VoidCallback onTap;
   final bool activeHighlight;
   final bool destructive;
+  final double scale;
 
   @override
   State<_StartFooterIcon> createState() => _StartFooterIconState();
@@ -3495,6 +3613,7 @@ class _StartFooterIconState extends State<_StartFooterIcon> {
 
   @override
   Widget build(BuildContext context) {
+    final s = widget.scale;
     final color = widget.activeHighlight
         ? widget.fg
         : (widget.destructive && _hovered
@@ -3503,30 +3622,30 @@ class _StartFooterIconState extends State<_StartFooterIcon> {
 
     return LiquidBubbleItem(
       id: widget.id,
-      borderRadius: 10.0,
+      borderRadius: 10.0 * s,
       destructive: widget.destructive,
       tintColor:
           widget.activeHighlight ? widget.fg.withValues(alpha: 0.18) : null,
       onHoverChanged: (v) => setState(() => _hovered = v),
       onTap: widget.onTap,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+        padding: EdgeInsets.symmetric(horizontal: 8 * s, vertical: 6 * s),
         decoration: BoxDecoration(
           color: widget.activeHighlight
               ? widget.fg.withValues(alpha: 0.18)
               : Colors.transparent,
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(10 * s),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(widget.icon, size: 14, color: color),
-            const SizedBox(width: 4),
+            Icon(widget.icon, size: 14 * s, color: color),
+            SizedBox(width: 4 * s),
             Text(
               widget.label,
               style: TextStyle(
                 color: color,
-                fontSize: 11.2,
+                fontSize: 11.2 * s,
                 fontWeight:
                     widget.activeHighlight ? FontWeight.w700 : FontWeight.w500,
               ),
@@ -3542,10 +3661,12 @@ class _StartUserAvatar extends StatelessWidget {
   const _StartUserAvatar({
     required this.avatarPath,
     required this.userName,
+    this.size = 28,
   });
 
   final String avatarPath;
   final String userName;
+  final double size;
 
   @override
   Widget build(BuildContext context) {
@@ -3554,16 +3675,16 @@ class _StartUserAvatar extends StatelessWidget {
         : 'U';
     final fallback = Text(
       initial,
-      style: const TextStyle(
+      style: TextStyle(
         color: Colors.white,
-        fontSize: 12.5,
+        fontSize: 12.5 * (size / 28.0),
         fontWeight: FontWeight.w700,
       ),
     );
     final hasAvatar = avatarPath.trim().isNotEmpty;
     return Container(
-      width: 28,
-      height: 28,
+      width: size,
+      height: size,
       clipBehavior: Clip.antiAlias,
       alignment: Alignment.center,
       decoration: const BoxDecoration(
@@ -3582,8 +3703,8 @@ class _StartUserAvatar extends StatelessWidget {
       child: hasAvatar
           ? Image.file(
               File(avatarPath),
-              width: 28,
-              height: 28,
+              width: size,
+              height: size,
               fit: BoxFit.cover,
               gaplessPlayback: true,
               errorBuilder: (_, _, _) => fallback,
@@ -3604,6 +3725,7 @@ class _LayoutAppTile extends StatefulWidget {
     required this.popping,
     this.onTap,
     this.onSecondaryTapUp,
+    this.scale = 1.0,
   });
 
   final String id;
@@ -3615,6 +3737,7 @@ class _LayoutAppTile extends StatefulWidget {
   final bool popping;
   final VoidCallback? onTap;
   final GestureTapUpCallback? onSecondaryTapUp;
+  final double scale;
 
   @override
   State<_LayoutAppTile> createState() => _LayoutAppTileState();
@@ -3626,8 +3749,10 @@ class _LayoutAppTileState extends State<_LayoutAppTile> {
 
   @override
   Widget build(BuildContext context) {
+    final s = widget.scale;
+    final radius = 14.0 * s;
     Widget body = Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      padding: EdgeInsets.symmetric(horizontal: 10 * s, vertical: 6 * s),
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: <Widget>[
@@ -3637,7 +3762,7 @@ class _LayoutAppTileState extends State<_LayoutAppTile> {
             curve: Curves.easeOutCubic,
             child: widget.icon,
           ),
-          const SizedBox(height: 6),
+          SizedBox(height: 6 * s),
           Text(
             widget.app.name,
             maxLines: 2,
@@ -3645,7 +3770,7 @@ class _LayoutAppTileState extends State<_LayoutAppTile> {
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
               color: widget.fg,
-              fontSize: 10.8,
+              fontSize: 10.8 * s,
               fontWeight: FontWeight.w500,
               height: 1.16,
             ),
@@ -3665,9 +3790,9 @@ class _LayoutAppTileState extends State<_LayoutAppTile> {
     );
     return LiquidBubbleItem(
       id: widget.id,
-      borderRadius: 14.0,
+      borderRadius: radius,
       enabled: widget.onTap != null,
-      expansion: const EdgeInsets.symmetric(horizontal: 2.0, vertical: 1.0),
+      expansion: EdgeInsets.symmetric(horizontal: 2.0 * s, vertical: 1.0 * s),
       tintColor: widget.highlighted ? _accent.withValues(alpha: 0.2) : null,
       onHoverChanged: (v) {
         if (mounted) setState(() => _hovered = v);
@@ -3676,12 +3801,12 @@ class _LayoutAppTileState extends State<_LayoutAppTile> {
       onSecondaryTapUp: widget.onSecondaryTapUp,
       child: DecoratedBox(
         decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(radius),
           border: Border.all(
             color: widget.highlighted
                 ? _accent.withValues(alpha: 0.78)
                 : Colors.transparent,
-            width: 1.3,
+            width: 1.3 * s,
           ),
         ),
         child: body,
@@ -3701,6 +3826,7 @@ class _LayoutFolderTile extends StatefulWidget {
     required this.popping,
     this.onTap,
     this.onSecondaryTapUp,
+    this.scale = 1.0,
   });
 
   final String id;
@@ -3712,6 +3838,7 @@ class _LayoutFolderTile extends StatefulWidget {
   final bool popping;
   final VoidCallback? onTap;
   final GestureTapUpCallback? onSecondaryTapUp;
+  final double scale;
 
   @override
   State<_LayoutFolderTile> createState() => _LayoutFolderTileState();
@@ -3723,30 +3850,32 @@ class _LayoutFolderTileState extends State<_LayoutFolderTile> {
 
   @override
   Widget build(BuildContext context) {
+    final s = widget.scale;
+    final radius = 14.0 * s;
     final preview = Container(
-      width: 38,
-      height: 38,
-      padding: const EdgeInsets.all(4),
+      width: 38 * s,
+      height: 38 * s,
+      padding: EdgeInsets.all(4 * s),
       decoration: BoxDecoration(
         color: widget.highlighted
             ? _accent.withValues(alpha: 0.24)
             : widget.fg.withValues(alpha: 0.08),
-        borderRadius: BorderRadius.circular(11),
+        borderRadius: BorderRadius.circular(11 * s),
         border: Border.all(
           color: widget.highlighted
               ? _accent.withValues(alpha: 0.8)
               : widget.fg.withValues(alpha: 0.14),
-          width: widget.highlighted ? 1.3 : 0.8,
+          width: (widget.highlighted ? 1.3 : 0.8) * s,
         ),
       ),
       child: Wrap(
-        spacing: 2,
-        runSpacing: 2,
+        spacing: 2 * s,
+        runSpacing: 2 * s,
         children: widget.previewIcons,
       ),
     );
     Widget body = Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      padding: EdgeInsets.symmetric(horizontal: 10 * s, vertical: 6 * s),
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: <Widget>[
@@ -3756,7 +3885,7 @@ class _LayoutFolderTileState extends State<_LayoutFolderTile> {
             curve: Curves.easeOutCubic,
             child: preview,
           ),
-          const SizedBox(height: 6),
+          SizedBox(height: 6 * s),
           Text(
             widget.folder.name,
             maxLines: 1,
@@ -3764,7 +3893,7 @@ class _LayoutFolderTileState extends State<_LayoutFolderTile> {
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
               color: widget.fg,
-              fontSize: 10.8,
+              fontSize: 10.8 * s,
               fontWeight: FontWeight.w600,
               height: 1.16,
             ),
@@ -3784,9 +3913,9 @@ class _LayoutFolderTileState extends State<_LayoutFolderTile> {
     );
     return LiquidBubbleItem(
       id: widget.id,
-      borderRadius: 14.0,
+      borderRadius: radius,
       enabled: widget.onTap != null,
-      expansion: const EdgeInsets.symmetric(horizontal: 2.0, vertical: 1.0),
+      expansion: EdgeInsets.symmetric(horizontal: 2.0 * s, vertical: 1.0 * s),
       tintColor: widget.highlighted ? _accent.withValues(alpha: 0.2) : null,
       onHoverChanged: (v) {
         if (mounted) setState(() => _hovered = v);
@@ -3795,12 +3924,12 @@ class _LayoutFolderTileState extends State<_LayoutFolderTile> {
       onSecondaryTapUp: widget.onSecondaryTapUp,
       child: DecoratedBox(
         decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(radius),
           border: Border.all(
             color: widget.highlighted
                 ? _accent.withValues(alpha: 0.78)
                 : Colors.transparent,
-            width: 1.3,
+            width: 1.3 * s,
           ),
         ),
         child: body,
@@ -3815,12 +3944,14 @@ class _FolderHeaderButton extends StatefulWidget {
     required this.label,
     required this.fg,
     required this.onTap,
+    this.scale = 1.0,
   });
 
   final IconData icon;
   final String label;
   final Color fg;
   final VoidCallback onTap;
+  final double scale;
 
   @override
   State<_FolderHeaderButton> createState() => _FolderHeaderButtonState();
@@ -3831,6 +3962,7 @@ class _FolderHeaderButtonState extends State<_FolderHeaderButton> {
 
   @override
   Widget build(BuildContext context) {
+    final s = widget.scale;
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hovered = true),
@@ -3840,27 +3972,116 @@ class _FolderHeaderButtonState extends State<_FolderHeaderButton> {
         onTap: widget.onTap,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 120),
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+          padding: EdgeInsets.symmetric(horizontal: 8 * s, vertical: 5 * s),
           decoration: BoxDecoration(
             color: _hovered
                 ? widget.fg.withValues(alpha: 0.14)
                 : Colors.transparent,
-            borderRadius: BorderRadius.circular(9),
+            borderRadius: BorderRadius.circular(9 * s),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
-              Icon(widget.icon, size: 14, color: widget.fg),
-              const SizedBox(width: 3),
+              Icon(widget.icon, size: 14 * s, color: widget.fg),
+              SizedBox(width: 3 * s),
               Text(
                 widget.label,
                 style: TextStyle(
                   color: widget.fg,
-                  fontSize: 11.5,
+                  fontSize: 11.5 * s,
                   fontWeight: FontWeight.w600,
                 ),
               ),
             ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Frosted Liquid Glass surface used for in-panel popovers (Start Menu context
+/// menus and the folder-rename dialog): real backdrop blur + translucent tint
+/// gradient + specular rim + soft elevation shadow.
+class _StartGlassSurface extends StatelessWidget {
+  const _StartGlassSurface({
+    required this.isDark,
+    required this.radius,
+    required this.child,
+    this.blurSigma = 18.0,
+  });
+
+  final bool isDark;
+  final double radius;
+  final double blurSigma;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final shape = RoundedSuperellipseBorder(
+      borderRadius: BorderRadius.circular(radius),
+    );
+    final topColor = isDark
+        ? const Color(0xFF2C3550).withValues(alpha: 0.74)
+        : Colors.white.withValues(alpha: 0.80);
+    final bottomColor = isDark
+        ? const Color(0xFF10141F).withValues(alpha: 0.64)
+        : const Color(0xFFE8EDFF).withValues(alpha: 0.64);
+    final rim = Colors.white.withValues(alpha: isDark ? 0.28 : 0.88);
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(radius),
+        boxShadow: <BoxShadow>[
+          BoxShadow(
+            color: Colors.black.withValues(alpha: isDark ? 0.50 : 0.20),
+            blurRadius: radius * 1.7,
+            offset: Offset(0, radius * 0.55),
+          ),
+        ],
+      ),
+      child: ClipPath(
+        clipper: ShapeBorderClipper(shape: shape),
+        child: BackdropFilter(
+          filter: ui.ImageFilter.blur(
+            sigmaX: blurSigma,
+            sigmaY: blurSigma,
+            tileMode: ui.TileMode.clamp,
+          ),
+          child: DecoratedBox(
+            decoration: ShapeDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: <Color>[topColor, bottomColor],
+              ),
+              shape: RoundedSuperellipseBorder(
+                borderRadius: BorderRadius.circular(radius),
+                side: BorderSide(color: rim, width: 0.9),
+              ),
+            ),
+            child: Stack(
+              children: <Widget>[
+                Positioned(
+                  left: radius * 0.8,
+                  right: radius * 0.8,
+                  top: 0.7,
+                  height: 1.0,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(1),
+                      gradient: LinearGradient(
+                        colors: <Color>[
+                          Colors.white.withValues(alpha: 0.0),
+                          Colors.white.withValues(alpha: isDark ? 0.42 : 0.9),
+                          Colors.white.withValues(alpha: 0.0),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                child,
+              ],
+            ),
           ),
         ),
       ),
@@ -3873,11 +4094,15 @@ class _StartContextMenuRow extends StatefulWidget {
     required this.action,
     required this.fg,
     required this.subFg,
+    this.id = 'ctx_row',
+    this.scale = 1.0,
   });
 
+  final String id;
   final _StartMenuAction action;
   final Color fg;
   final Color subFg;
+  final double scale;
 
   @override
   State<_StartContextMenuRow> createState() => _StartContextMenuRowState();
@@ -3888,50 +4113,46 @@ class _StartContextMenuRowState extends State<_StartContextMenuRow> {
 
   @override
   Widget build(BuildContext context) {
+    final s = widget.scale;
     final destructive = widget.action.destructive;
+    final hoverAccent = destructive ? const Color(0xFFFF453A) : widget.fg;
     final iconColor = destructive
         ? (_hovered ? const Color(0xFFFF453A) : widget.subFg)
         : widget.fg;
     final textColor = destructive && _hovered
         ? const Color(0xFFFF453A)
         : widget.fg;
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: widget.action.onTap,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 100),
-          height: 30,
-          padding: const EdgeInsets.symmetric(horizontal: 9),
-          decoration: BoxDecoration(
-            color: _hovered
-                ? (destructive
-                    ? const Color(0xFFFF453A).withValues(alpha: 0.14)
-                    : widget.fg.withValues(alpha: 0.10))
-                : Colors.transparent,
-            borderRadius: BorderRadius.circular(8),
-          ),
-          child: Row(
-            children: <Widget>[
-              Icon(widget.action.icon, size: 14, color: iconColor),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  widget.action.label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: textColor,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w500,
-                  ),
+    return LiquidBubbleItem(
+      id: widget.id,
+      borderRadius: 9.0 * s,
+      destructive: destructive,
+      tintColor: _hovered
+          ? (destructive
+              ? const Color(0xFFFF453A).withValues(alpha: 0.14)
+              : hoverAccent.withValues(alpha: 0.10))
+          : null,
+      onHoverChanged: (v) => setState(() => _hovered = v),
+      onTap: widget.action.onTap,
+      child: Container(
+        height: 31 * s,
+        padding: EdgeInsets.symmetric(horizontal: 9 * s),
+        child: Row(
+          children: <Widget>[
+            Icon(widget.action.icon, size: 14 * s, color: iconColor),
+            SizedBox(width: 8 * s),
+            Expanded(
+              child: Text(
+                widget.action.label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: textColor,
+                  fontSize: 12 * s,
+                  fontWeight: _hovered ? FontWeight.w600 : FontWeight.w500,
                 ),
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );
@@ -3944,12 +4165,14 @@ class _RenameDialogButton extends StatefulWidget {
     required this.fg,
     required this.onTap,
     this.background,
+    this.scale = 1.0,
   });
 
   final String label;
   final Color fg;
   final VoidCallback onTap;
   final Color? background;
+  final double scale;
 
   @override
   State<_RenameDialogButton> createState() => _RenameDialogButtonState();
@@ -3961,6 +4184,7 @@ class _RenameDialogButtonState extends State<_RenameDialogButton> {
   @override
   Widget build(BuildContext context) {
     final bg = widget.background;
+    final s = widget.scale;
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hovered = true),
@@ -3970,18 +4194,18 @@ class _RenameDialogButtonState extends State<_RenameDialogButton> {
         onTap: widget.onTap,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 110),
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+          padding: EdgeInsets.symmetric(horizontal: 14 * s, vertical: 7 * s),
           decoration: BoxDecoration(
             color: bg != null
                 ? bg.withValues(alpha: _hovered ? 0.88 : 1.0)
                 : widget.fg.withValues(alpha: _hovered ? 0.14 : 0.06),
-            borderRadius: BorderRadius.circular(9),
+            borderRadius: BorderRadius.circular(9 * s),
           ),
           child: Text(
             widget.label,
             style: TextStyle(
               color: widget.fg,
-              fontSize: 12,
+              fontSize: 12 * s,
               fontWeight: FontWeight.w600,
             ),
           ),

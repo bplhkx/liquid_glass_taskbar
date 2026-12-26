@@ -369,6 +369,40 @@ class NativeBridge {
     return false;
   }
 
+  /// Reads the manual Clash external-controller override saved from the proxy
+  /// panel (address + secret) and the currently effective endpoint.
+  Future<ClashControllerConfig> getClashControllerConfig() async {
+    try {
+      final res = await _channel
+          .invokeMethod<Map<Object?, Object?>>('getClashControllerConfig');
+      if (res != null) {
+        return ClashControllerConfig.fromMap(res);
+      }
+    } catch (_) {}
+    return const ClashControllerConfig();
+  }
+
+  /// Saves (or clears, when [clear] is true) the manual controller address and
+  /// secret, then probes `GET /version` so the caller can report the result.
+  Future<ClashControllerResult> setClashControllerConfig({
+    String controller = '',
+    String secret = '',
+    bool clear = false,
+  }) async {
+    try {
+      final res = await _channel
+          .invokeMethod<Map<Object?, Object?>>('setClashControllerConfig', {
+        'controller': controller,
+        'secret': secret,
+        'clear': clear,
+      });
+      if (res != null) {
+        return ClashControllerResult.fromMap(res);
+      }
+    } catch (_) {}
+    return const ClashControllerResult(message: 'bridge_unavailable');
+  }
+
   Future<void> launchAppPath(String exePath) async {
     try {
       await _channel.invokeMethod<void>('launchAppPath', {'exePath': exePath});
@@ -501,6 +535,15 @@ class NativeBridge {
   Future<void> clearOverlayPanel() async {
     try {
       await _channel.invokeMethod<void>('clearOverlayPanel');
+    } catch (_) {}
+  }
+
+  /// Grants or releases keyboard focus for the currently open overlay so text
+  /// inputs inside non-activating panels (e.g. the Control Center's Clash
+  /// controller settings page) can receive typing.
+  Future<void> setOverlayFocus(bool allow) async {
+    try {
+      await _channel.invokeMethod<void>('setOverlayFocus', {'allow': allow});
     } catch (_) {}
   }
 

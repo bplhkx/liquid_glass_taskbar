@@ -1143,6 +1143,17 @@ class _LiquidGlassSettingsAppState extends State<LiquidGlassSettingsApp> {
             subFg: subFg,
             onChanged: (v) => _updateConfig(_config.copyWith(popupScale: v)),
           ),
+          _CardDivider(isDark: isDark),
+          _StartMenuSizeRow(
+            value: _config.startMenuSize,
+            isDark: isDark,
+            fg: fg,
+            subFg: subFg,
+            onChanged: (size) => _updateConfig(
+              _config.copyWith(startMenuSize: size),
+              immediate: true,
+            ),
+          ),
         ],
       ),
     ];
@@ -2327,6 +2338,216 @@ class _SliderRow extends StatelessWidget {
               onChanged: enabled ? onChanged : null,
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _StartMenuSizeRow extends StatelessWidget {
+  const _StartMenuSizeRow({
+    required this.value,
+    required this.isDark,
+    required this.fg,
+    required this.subFg,
+    required this.onChanged,
+  });
+
+  final StartMenuSize value;
+  final bool isDark;
+  final Color fg;
+  final Color subFg;
+  final ValueChanged<StartMenuSize> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    const accent = Color(0xFF0A84FF);
+    final spec = StartMenuLayoutSpec.of(value);
+    final pillBase = isDark ? Colors.white : const Color(0xFF0F172A);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '开始菜单尺寸',
+                  style: TextStyle(
+                    color: fg,
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              Text(
+                spec.summary,
+                style: TextStyle(
+                  color: subFg.withValues(alpha: 0.85),
+                  fontSize: 11,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            '不同尺寸会同步调整面板大小、图标尺寸、列数与间距',
+            style: TextStyle(
+              color: subFg.withValues(alpha: 0.78),
+              fontSize: 11.5,
+              height: 1.3,
+            ),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              for (final size in StartMenuSize.values) ...[
+                Expanded(
+                  child: _StartMenuSizeOption(
+                    spec: StartMenuLayoutSpec.of(size),
+                    selected: size == value,
+                    isDark: isDark,
+                    fg: fg,
+                    subFg: subFg,
+                    accent: accent,
+                    pillBase: pillBase,
+                    onTap: () => onChanged(size),
+                  ),
+                ),
+                if (size != StartMenuSize.values.last) const SizedBox(width: 6),
+              ],
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _StartMenuSizeOption extends StatefulWidget {
+  const _StartMenuSizeOption({
+    required this.spec,
+    required this.selected,
+    required this.isDark,
+    required this.fg,
+    required this.subFg,
+    required this.accent,
+    required this.pillBase,
+    required this.onTap,
+  });
+
+  final StartMenuLayoutSpec spec;
+  final bool selected;
+  final bool isDark;
+  final Color fg;
+  final Color subFg;
+  final Color accent;
+  final Color pillBase;
+  final VoidCallback onTap;
+
+  @override
+  State<_StartMenuSizeOption> createState() => _StartMenuSizeOptionState();
+}
+
+class _StartMenuSizeOptionState extends State<_StartMenuSizeOption> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final selected = widget.selected;
+    final bg = selected
+        ? widget.accent.withValues(alpha: widget.isDark ? 0.24 : 0.14)
+        : widget.pillBase.withValues(alpha: _hovered ? 0.12 : 0.06);
+    final border = selected
+        ? widget.accent.withValues(alpha: 0.55)
+        : widget.pillBase.withValues(alpha: 0.12);
+    final labelColor = selected ? (widget.isDark ? Color(0xFF93C5FD) : widget.accent) : widget.fg;
+    // Mini proportional preview of the panel grid layout.
+    final previewScale = (widget.spec.width / 900.0).clamp(0.42, 1.0);
+    final cols = widget.spec.columns;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 130),
+          curve: Curves.easeOutCubic,
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 7),
+          decoration: BoxDecoration(
+            color: bg,
+            borderRadius: BorderRadius.circular(11),
+            border: Border.all(color: border, width: selected ? 1.1 : 0.8),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SizedBox(
+                height: 26,
+                child: Center(
+                  child: Container(
+                    width: 40 * previewScale + 8,
+                    height: 26 * previewScale + 6,
+                    padding: const EdgeInsets.all(2.5),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(5),
+                      border: Border.all(
+                        color: widget.pillBase.withValues(alpha: 0.22),
+                        width: 0.9,
+                      ),
+                    ),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        for (var r = 0; r < 2; r++)
+                          Expanded(
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                for (var c = 0; c < cols; c++)
+                                  Container(
+                                    width: 3.2,
+                                    height: 3.2,
+                                    margin: const EdgeInsets.all(0.7),
+                                    decoration: BoxDecoration(
+                                      color: selected
+                                          ? widget.accent
+                                          : widget.subFg.withValues(alpha: 0.6),
+                                      borderRadius: BorderRadius.circular(1),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 5),
+              Text(
+                widget.spec.label,
+                style: TextStyle(
+                  color: labelColor,
+                  fontSize: 12,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 1),
+              Text(
+                '${widget.spec.columns} 列',
+                style: TextStyle(
+                  color: widget.subFg.withValues(alpha: 0.85),
+                  fontSize: 10,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

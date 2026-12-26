@@ -3471,11 +3471,138 @@ std::string PercentEncodePathSegment(const std::string& in) {
   return out;
 }
 
+// ---------------------------------------------------------------------------
+// Manual external-controller override entered from the proxy panel ("填写控制
+// 密钥"). Stored locally at %LOCALAPPDATA%\LiquidGlassTaskbar\clash_controller.json
+// and preferred over auto-detected FlClash / Clash Verge controller settings.
+// ---------------------------------------------------------------------------
+struct ClashControllerOverride {
+  bool set = false;
+  std::string controller;
+  std::string secret;
+};
+
+std::wstring GetShellPanelsAppDataDir() {
+  wchar_t local_app[MAX_PATH] = {};
+  const DWORD len =
+      GetEnvironmentVariableW(L"LOCALAPPDATA", local_app, ARRAYSIZE(local_app));
+  if (len > 0 && len < ARRAYSIZE(local_app)) {
+    std::wstring dir =
+        std::wstring(local_app, len) + L"\\LiquidGlassTaskbar";
+    CreateDirectoryW(dir.c_str(), nullptr);
+    return dir;
+  }
+  return {};
+}
+
+std::wstring GetClashControllerOverridePath() {
+  const std::wstring dir = GetShellPanelsAppDataDir();
+  if (dir.empty()) return {};
+  return dir + L"\\clash_controller.json";
+}
+
+ClashControllerOverride ReadClashControllerOverride() {
+  ClashControllerOverride out{};
+  const std::wstring path = GetClashControllerOverridePath();
+  if (path.empty()) return out;
+  std::string raw;
+  if (!ReadTextFileWithShareRetry(path, 16 * 1024, &raw)) return out;
+  lg_json::Value root;
+  if (!lg_json::Parse(raw, &root) || !root.IsObject()) return out;
+  bool enabled = false;
+  if (!root.GetBool("enabled", &enabled) || !enabled) return out;
+  std::string controller;
+  std::string secret;
+  root.GetString("controller", &controller);
+  root.GetString("secret", &secret);
+  out.controller = TrimAscii(std::move(controller));
+  out.secret = TrimAscii(std::move(secret));
+  out.set = true;
+  return out;
+}
+
+bool WriteClashControllerOverride(const std::string& controller,
+                                  const std::string& secret) {
+  const std::wstring path = GetClashControllerOverridePath();
+  if (path.empty()) return false;
+  lg_json::Value root = lg_json::Value::Object();
+  root.Set("enabled", lg_json::Value::Bool(true));
+  root.Set("controller", lg_json::Value::String(controller));
+  root.Set("secret", lg_json::Value::String(secret));
+  const std::string json = lg_json::Serialize(root);
+  const std::wstring tmp_path = path + L".tmp";
+  HANDLE file = CreateFileW(tmp_path.c_str(), GENERIC_WRITE, 0, nullptr,
+                            CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (file == INVALID_HANDLE_VALUE) return false;
+  DWORD written = 0;
+  const BOOL ok = WriteFile(file, json.data(), static_cast<DWORD>(json.size()),
+                            &written, nullptr);
+  CloseHandle(file);
+  if (!ok || written != json.size()) {
+    DeleteFileW(tmp_path.c_str());
+    return false;
+  }
+  return MoveFileExW(tmp_path.c_str(), path.c_str(),
+                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+}
+
+void ClearClashControllerOverride() {
+  const std::wstring path = GetClashControllerOverridePath();
+  if (!path.empty()) DeleteFileW(path.c_str());
+}
+
+std::string DisplayControllerAddress(const std::string& base_url) {
+  std::string out = base_url;
+  if (out.rfind("http://", 0) == 0) out = out.substr(7);
+  while (!out.empty() && out.back() == '/') out.pop_back();
+  return out;
+}
+
 struct ClashControllerEndpoint {
   std::string base_url;
   std::string secret;
   bool valid() const { return !base_url.empty(); }
 };
+
+struct ClashControllerProbe {
+  bool reachable = false;
+  std::string version;
+  std::string message;
+};
+
+// Probes GET /version on a loopback controller with the provided secret.
+ClashControllerProbe ProbeClashController(const std::string& controller,
+                                          const std::string& secret) {
+  ClashControllerProbe out{};
+  const std::string raw =
+      controller.empty() ? std::string("127.0.0.1:9090") : controller;
+  const std::string base = NormalizeControllerBaseUrl(raw);
+  if (base.empty()) {
+    out.message = "invalid_address";
+    return out;
+  }
+  HttpClientResponse resp;
+  const bool ok = HttpRequestLocal(base, "GET", "/version", secret, "", &resp);
+  if (!ok) {
+    out.message = "unreachable";
+    return out;
+  }
+  if (resp.status == 401 || resp.status == 403) {
+    out.message = "unauthorized";
+    return out;
+  }
+  if (resp.status != 200) {
+    out.message = "http_" + std::to_string(resp.status);
+    return out;
+  }
+  out.reachable = true;
+  out.message = "ok";
+  lg_json::Value body;
+  if (lg_json::Parse(resp.body, &body) && body.IsObject()) {
+    body.GetString("version", &out.version);
+  }
+  return out;
+}
 
 ClashControllerEndpoint ResolveClashController(
     const DetectedProxyClient& client) {
@@ -3486,6 +3613,15 @@ ClashControllerEndpoint ResolveClashController(
     ep.base_url = base;
     ep.secret = secret;
   };
+
+  // 0) Explicit manual override saved from the proxy panel takes priority.
+  const ClashControllerOverride override_cfg = ReadClashControllerOverride();
+  if (override_cfg.set) {
+    assign(override_cfg.controller.empty() ? "127.0.0.1:9090"
+                                           : override_cfg.controller,
+           override_cfg.secret);
+    if (ep.valid()) return ep;
+  }
 
   if (!client.flclash_prefs.external_controller.empty()) {
     assign(client.flclash_prefs.external_controller, client.flclash_prefs.secret);
@@ -3672,6 +3808,9 @@ ClashPanelSnapshot QueryClashPanelSnapshot(const ClashHotkeyConfig& hotkeys) {
 
   // 1) Preferred: live Clash external controller REST API.
   const ClashControllerEndpoint ep = ResolveClashController(client);
+  snap.controller_configured = ReadClashControllerOverride().set;
+  snap.controller_address =
+      ep.valid() ? DisplayControllerAddress(ep.base_url) : std::string();
   if (ep.valid()) {
     HttpClientResponse version_resp;
     if (HttpRequestLocal(ep.base_url, "GET", "/version", ep.secret, "",
@@ -3763,6 +3902,52 @@ bool SetClashProxyNode(const std::string& group, const std::string& node) {
     }
   }
   return false;
+}
+
+ClashControllerConfigInfo QueryClashControllerConfig() {
+  ClashControllerConfigInfo info{};
+  const ClashControllerOverride ov = ReadClashControllerOverride();
+  info.override_set = ov.set;
+  info.controller = ov.controller;
+  info.secret = ov.secret;
+  const DetectedProxyClient client = DetectActiveProxyClient();
+  const ClashControllerEndpoint ep = ResolveClashController(client);
+  if (ep.valid()) {
+    info.effective_controller = DisplayControllerAddress(ep.base_url);
+    info.auto_detected = !ov.set;
+  }
+  return info;
+}
+
+ClashControllerTestResult SaveClashControllerConfig(
+    const std::string& controller_in,
+    const std::string& secret_in,
+    bool clear) {
+  ClashControllerTestResult res{};
+  if (clear) {
+    ClearClashControllerOverride();
+    res.saved = true;
+    res.message = "cleared";
+    return res;
+  }
+  const std::string controller = TrimAscii(controller_in);
+  const std::string secret = TrimAscii(secret_in);
+  if (!controller.empty() && NormalizeControllerBaseUrl(controller).empty()) {
+    res.saved = false;
+    res.message = "invalid_address";
+    return res;
+  }
+  if (!WriteClashControllerOverride(controller, secret)) {
+    res.saved = false;
+    res.message = "write_failed";
+    return res;
+  }
+  const ClashControllerProbe probe = ProbeClashController(controller, secret);
+  res.saved = true;
+  res.reachable = probe.reachable;
+  res.version = probe.version;
+  res.message = probe.message;
+  return res;
 }
 
 bool SetDefaultAudioOutputDevice(const std::wstring& device_id) {

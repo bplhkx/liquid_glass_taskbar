@@ -436,6 +436,11 @@ class TaskbarShell {
   flutter::EncodableList BuildStartPinnedLayoutList();
   void PushStartMenuPayload();
   flutter::EncodableMap QueryClashPanelState();
+  void SetOverlayFocus(bool allow);
+  flutter::EncodableMap QueryClashControllerConfig();
+  flutter::EncodableMap SaveClashControllerConfig(const std::string& controller,
+                                                  const std::string& secret,
+                                                  bool clear);
   flutter::EncodableMap QueryControlCenterState();
   flutter::EncodableMap QueryStartMenuApps(bool force_refresh = false);
   flutter::EncodableMap BuildStartMenuPayload();

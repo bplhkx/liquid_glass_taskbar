@@ -87,10 +87,29 @@ struct ClashPanelSnapshot {
   std::string mode;         // "rule" / "global" / "direct"
   bool controller_available = false;
   bool can_switch_nodes = false;
+  bool controller_configured = false;  // user saved a manual override
+  std::string controller_address;      // effective endpoint, e.g. 127.0.0.1:9090
   std::string default_group;
   std::string status_message;
   std::vector<ClashProxyGroupInfo> groups;
   ClashTrafficInfo traffic;
+};
+
+// User-supplied Clash external-controller connection settings.
+struct ClashControllerConfigInfo {
+  std::string controller;            // saved manual address (may be empty)
+  std::string secret;                // saved manual secret (may be empty)
+  bool override_set = false;         // true when a manual override is saved
+  std::string effective_controller;  // endpoint currently in effect
+  bool auto_detected = false;        // effective endpoint came from auto-detect
+};
+
+// Result of saving + probing a manual controller configuration.
+struct ClashControllerTestResult {
+  bool saved = false;
+  bool reachable = false;
+  std::string version;
+  std::string message;
 };
 
 struct StartMenuAppEntry {
@@ -176,6 +195,17 @@ ClashPanelSnapshot QueryClashPanelSnapshot(const ClashHotkeyConfig& hotkeys);
 // Switches the selected node inside a proxy group. Uses the Clash external
 // controller when available and falls back to the FlClash profile database.
 bool SetClashProxyNode(const std::string& group, const std::string& node);
+
+// Reads the saved manual external-controller override and the effective
+// endpoint (manual override first, then auto-detection).
+ClashControllerConfigInfo QueryClashControllerConfig();
+
+// Saves (or clears, when `clear` is true) the manual external-controller
+// address/secret and probes GET /version with the provided secret.
+ClashControllerTestResult SaveClashControllerConfig(
+    const std::string& controller,
+    const std::string& secret,
+    bool clear);
 
 }  // namespace shell_panels
 

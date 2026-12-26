@@ -47,6 +47,13 @@
 - **开始菜单自由拖动排序与 Android 式 APP 文件夹**：已固定项支持按住拖动重排（带插入位置指示线与 2D 果冻拖拽浮层）；把应用拖到另一个应用上即可合并为文件夹，拖入文件夹即加入其中；点击文件夹以缩放+淡入动画展开子面板，支持「返回 / 重命名 / 解散」、右键「移出文件夹」，仅剩 1 个应用时自动解散并回到网格；布局持久化到 `start_pinned_apps.json` 的 `{type:'app'}` / `{type:'folder', apps:[...]}` 结构。
 - **Clash「代理模式」全屏子面板**：在控制中心点击「代理模式」卡片，代理面板铺满整个控制中心，左上角提供「返回」按钮；面板内可查看订阅流量（剩余流量 / 已用 / 总量 / 到期时间与进度条）、切换代理分组并点击切换节点，亦可在标题栏快捷切换规则 / 全局 / 直连。优先通过 Clash 外部控制器 REST（`GET/PUT /proxies`，支持 FlClash / Clash Verge Rev 等）实时切换；当 FlClash 未开启外部控制器时，自动回退读取其 `config.yaml` 节点组与 `database.sqlite` 订阅读量，并将所选节点写回 `profiles.selected_map`（提示「下次加载配置后生效」）。
 
+### 6. 细节打磨（右键菜单玻璃 / 控制器密钥 / 动画 / 尺寸 / 拼音搜索）
+- **右键菜单液态玻璃与模糊**：开始菜单与重命名对话框的右键菜单改用 `ClipPath(RoundedSuperellipseBorder)` + `BackdropFilter(ImageFilter.blur)` + 半透明渐变、高光描边与投影的玻璃面板，选项悬停为液态玻璃气泡；任务栏 / 图标右键菜单与控制中心弹层同样接入弹窗玻璃模糊参数（`toPopoverSettings`）。
+- **代理面板控制器连接入口（控制密钥）**：代理子面板标题栏新增钥匙图标按钮（已连接为绿色 / 手动配置为蓝色 / 未配置为灰色），文件回退模式底部提供「填写密钥」、空状态提供「填写控制密钥」。点击进入铺满面板的「控制器连接」页：可填写外部控制器地址（如 `127.0.0.1:9090`）与控制密钥（默认密文，可点击眼睛显示），「保存并连接」会持久化到 `%LOCALAPPDATA%\LiquidGlassTaskbar\clash_controller.json` 并立即探活（成功显示控制器版本，密钥错误提示「控制密钥不正确（HTTP 401）」）；「清除」可恢复自动检测；页面内附 FlClash（设置 → 外部控制）与 Clash Verge Rev（设置 → Clash 设置 → 外部控制器）的开启路径说明。非激活面板通过原生 `setOverlayFocus` 临时获取键盘焦点以便输入，离开页面后自动释放。
+- **修复弹窗打开抖动**：`LiquidPopupShell` 的入场 / 退场动画由欠阻尼弹簧（会围绕 1.0 振荡回摆）改为单调有界的 `easeOutCubic`（300ms）/ `easeInCubic`（190ms），位移与缩放值都做上限钳制，开始菜单、控制中心等弹窗出现后一次到位，不再抖动。
+- **开始菜单多档尺寸**：新增「紧凑 / 标准 / 大 / 特大」四档预设（`StartMenuSize` + `StartMenuLayoutSpec`），分别定义面板宽高、圆角、图标缩放、网格列数、文件夹列数、字母跳转列数与宽高比；设置页「布局」中「开始菜单尺寸」可直接切换（带迷你列数预览与规格摘要），持久化到 `config.json` 的 `startMenuSize` 字段。
+- **开始菜单拼音搜索**：新增 `lib/utils/pinyin_search.dart`（基于 `lpinyin`，缓存索引），支持全拼（`geilijiasuqi`）与首字母（`gljsq`）、多关键词，按匹配度分级（完全匹配 > 前缀 > 包含）并与原生文本匹配结果合并排序；兼容中文输入法组词状态（如微软拼音带撇号分隔的 `g'l'j's'q`），组词过程中即实时筛选无需等待候选上屏，搜索框提示更新为「搜索应用 / 拼音」。
+
 ---
 
 ## 环境要求
@@ -108,4 +115,4 @@ assets/                                 图片与图标资源
 
 - 编译产物（`/build/`、`/dist/`）与本地开发缓存已在 [.gitignore](.gitignore) 中忽略。
 - 控制中心代理模式切换支持全局快捷键触发 Clash Verge Rev，同时提供代理模式子面板：开启外部控制器（`external-controller` + `secret`）时通过本地 REST 接口实时读取节点、流量并切换节点；未开启时对 FlClash 回退读取本地配置与数据库（仅本机回环访问，不联网）。
-- 本地固定布局与配置存放于 `%LOCALAPPDATA%\LiquidGlassTaskbar`：`pinned_apps.json`（任务栏固定）、`start_pinned_apps.json`（开始菜单固定与文件夹布局）、`config.json`。
+- 本地固定布局与配置存放于 `%LOCALAPPDATA%\LiquidGlassTaskbar`：`pinned_apps.json`（任务栏固定）、`start_pinned_apps.json`（开始菜单固定与文件夹布局）、`config.json`、`clash_controller.json`（可选：手动配置的 Clash 外部控制器地址与密钥，删除或清除后回退自动检测）。

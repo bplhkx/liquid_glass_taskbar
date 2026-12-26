@@ -978,6 +978,36 @@ class _TaskbarShellPageState extends State<TaskbarShellPage>
     setState(() => _clashPanelState = state);
   }
 
+  Future<ClashControllerConfig> _getClashControllerConfig() async {
+    if (!widget.enableNativeBridge) return const ClashControllerConfig();
+    try {
+      return await NativeBridge.instance.getClashControllerConfig();
+    } catch (_) {
+      return const ClashControllerConfig();
+    }
+  }
+
+  Future<ClashControllerResult> _saveClashControllerConfig(
+    String controller,
+    String secret,
+  ) async {
+    if (!widget.enableNativeBridge) {
+      return const ClashControllerResult(message: 'bridge_unavailable');
+    }
+    final result = await NativeBridge.instance.setClashControllerConfig(
+      controller: controller,
+      secret: secret,
+    );
+    if (mounted) await _refreshClashPanelState();
+    return result;
+  }
+
+  Future<void> _clearClashControllerConfig() async {
+    if (!widget.enableNativeBridge) return;
+    await NativeBridge.instance.setClashControllerConfig(clear: true);
+    if (mounted) await _refreshClashPanelState();
+  }
+
   ClashPanelState _applyOptimisticClashNode(
     ClashPanelState state,
     String groupName,
@@ -1007,6 +1037,8 @@ class _TaskbarShellPageState extends State<TaskbarShellPage>
       mode: state.mode,
       controllerAvailable: state.controllerAvailable,
       canSwitchNodes: state.canSwitchNodes,
+      controllerConfigured: state.controllerConfigured,
+      controllerAddress: state.controllerAddress,
       defaultGroup: state.defaultGroup,
       statusMessage: state.statusMessage,
       trafficAvailable: state.trafficAvailable,
@@ -1762,13 +1794,15 @@ class _TaskbarShellPageState extends State<TaskbarShellPage>
       _closeOverlay();
       return;
     }
+    final startSpec =
+        StartMenuLayoutSpec.of(widget.tuning.startMenuSize);
     _showOverlay(
       kind: _OverlayKind.startMenu,
       anchorX: viewportWidth * 0.5,
       viewportWidth: viewportWidth,
-      width: LiquidStartMenu.panelWidth,
-      height: LiquidStartMenu.panelHeight,
-      radius: LiquidStartMenu.panelRadius,
+      width: startSpec.width,
+      height: startSpec.height,
+      radius: startSpec.radius,
       allowFocus: true,
     );
     _refreshStartMenuApps();
@@ -2563,7 +2597,9 @@ class _TaskbarShellPageState extends State<TaskbarShellPage>
           key: ValueKey(overlay.id),
           isDarkGlass: isDark,
           tuning: widget.tuning,
-          glassSettings: glassSettings,
+          // Frosted popover optics so right-click menus get a clearly visible
+          // Gaussian blur + glass tint (bar settings are tuned for the thin taskbar).
+          glassSettings: widget.tuning.toPopoverSettings(),
           menuWidth: overlay.baseWidth,
           targetWidth: overlay.width,
           targetHeight: overlay.height,
@@ -2671,6 +2707,14 @@ class _TaskbarShellPageState extends State<TaskbarShellPage>
               await _refreshClashPanelState();
             }
           },
+          onGetClashControllerConfig: _getClashControllerConfig,
+          onSaveClashController: _saveClashControllerConfig,
+          onClearClashController: _clearClashControllerConfig,
+          onRequestOverlayFocus: (allow) {
+            if (widget.enableNativeBridge) {
+              unawaited(NativeBridge.instance.setOverlayFocus(allow));
+            }
+          },
           onRunAction: (action) {
             _closeOverlay();
             if (widget.enableNativeBridge) {
@@ -2731,6 +2775,7 @@ class _TaskbarShellPageState extends State<TaskbarShellPage>
           data: _startMenuData,
           pinnedWindows: _windows,
           isLoading: _startMenuLoading,
+          size: widget.tuning.startMenuSize,
           updatePending: _systemStatus.updatePending,
           iconAtlasTextureId: _overlayBackdrop.iconAtlasTextureId,
           iconAtlasCols: _overlayBackdrop.iconAtlasCols,

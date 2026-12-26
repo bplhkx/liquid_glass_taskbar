@@ -125,7 +125,8 @@ class _LiquidTaskbarContextMenuState extends State<LiquidTaskbarContextMenu> {
     final accent =
         widget.isDarkGlass ? const Color(0xFF60A5FA) : const Color(0xFF0A84FF);
     const destructiveColor = Color(0xFFFF453A);
-    final layerSettings = widget.glassSettings ?? widget.tuning.toBarSettings();
+    final layerSettings =
+        widget.glassSettings ?? widget.tuning.toPopoverSettings();
 
     final interactiveBody = SizedBox(
       width: baseWidth,

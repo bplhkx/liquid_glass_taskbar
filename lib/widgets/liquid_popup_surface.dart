@@ -1,6 +1,5 @@
 import 'dart:ui' as ui;
 
-import 'package:flutter/physics.dart';
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -373,23 +372,30 @@ class _LiquidPopupShellState extends State<LiquidPopupShell>
   double? _popupLeft;
   double? _popupTop;
 
-  // Unified dynamic volume-bar-style elastic spring bloom on open, paired with
-  // a crisp smooth retract on close.
-  static final SpringDescription _openSpring = GlassSpring.bouncy(
-    duration: const Duration(milliseconds: 340),
-  );
-  static final SpringDescription _closeSpring = GlassSpring.smooth(
-    duration: const Duration(milliseconds: 200),
-  );
+  // Monotonic ease-out entrance / ease-in exit ramps. A bouncy spring keeps
+  // ringing around 1.0 for several hundred milliseconds after first reaching
+  // the target, which previously replayed every overshoot as a visible
+  // scale/offset wobble ("jitter") right after the popup appeared. Bounded
+  // curves settle once and never oscillate after reaching the final state.
+  static const Duration _openDuration = Duration(milliseconds: 300);
+  static const Duration _closeDuration = Duration(milliseconds: 190);
+  static const Curve _openCurve = Curves.easeOutCubic;
+  static const Curve _closeCurve = Curves.easeInCubic;
 
   ({double dy, double sx, double sy, double opacity}) _currentMotion() {
-    final v = _ctrl.value;
+    // The open spring is under-damped and keeps oscillating around 1.0 for a
+    // few hundred milliseconds after first reaching the target. Feeding that
+    // raw value into offset/scale replayed every overshoot as a visible
+    // scale-and-offset wobble right after the popup appeared. Clamp the
+    // progress to a monotonic 0..1 ramp so the popup settles with a clean
+    // ease-out and never jitters after reaching its final size/position.
+    final v = _ctrl.value.clamp(0.0, 1.0);
     final dy = ((1.0 - v) * 14.0).clamp(0.0, 20.0);
-    final sx = (0.92 + 0.08 * v).clamp(0.86, 1.002);
-    final sy = (0.84 + 0.16 * v).clamp(0.80, 1.002);
+    final sx = (0.92 + 0.08 * v).clamp(0.86, 1.0);
+    final sy = (0.84 + 0.16 * v).clamp(0.80, 1.0);
     final opacity = _visible
         ? Curves.easeOut.transform((v * 1.45).clamp(0.0, 1.0))
-        : Curves.easeIn.transform(v.clamp(0.0, 1.0));
+        : Curves.easeIn.transform(v);
     return (dy: dy, sx: sx, sy: sy, opacity: opacity);
   }
 
@@ -410,7 +416,7 @@ class _LiquidPopupShellState extends State<LiquidPopupShell>
       _hasStartedInitial = true;
       _emitMotionFrame();
       if (_visible) {
-        _ctrl.animateWith(SpringSimulation(_openSpring, 0.0, 1.0, 0.0));
+        _ctrl.animateTo(1.0, duration: _openDuration, curve: _openCurve);
       } else {
         _notifyDismissedOnce();
       }
@@ -454,18 +460,14 @@ class _LiquidPopupShellState extends State<LiquidPopupShell>
 
     if (_visible) {
       _dismissNotified = false;
-      _ctrl.animateWith(
-        SpringSimulation(_openSpring, _ctrl.value, 1.0, _ctrl.velocity),
-      );
+      _ctrl.animateTo(1.0, duration: _openDuration, curve: _openCurve);
     } else {
       if (_ctrl.value <= 0.02) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted && !_visible) _notifyDismissedOnce();
         });
       } else {
-        _ctrl.animateWith(
-          SpringSimulation(_closeSpring, _ctrl.value, 0.0, _ctrl.velocity),
-        );
+        _ctrl.animateTo(0.0, duration: _closeDuration, curve: _closeCurve);
       }
     }
   }

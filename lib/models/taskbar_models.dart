@@ -5,6 +5,134 @@ import 'dart:ui';
 
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 
+/// User-selectable Start Menu size presets. Each preset maps to a distinct
+/// panel size, icon scale, grid column count and layout density (defined by
+/// `StartMenuLayoutSpec` in `liquid_start_menu.dart`).
+enum StartMenuSize {
+  /// Compact 548 × 496 panel with 5 columns (the original Start Menu layout).
+  compact('compact'),
+
+  /// Standard 668 × 600 panel with a larger 5-column grid (new default).
+  standard('standard'),
+
+  /// Large 820 × 720 panel with a 6-column grid and bigger icons.
+  large('large'),
+
+  /// Extra-large 900 × 800 panel with a 7-column grid and the largest icons.
+  extraLarge('extraLarge');
+
+  const StartMenuSize(this.wire);
+
+  /// Stable identifier persisted in `config.json`.
+  final String wire;
+
+  static StartMenuSize fromWire(Object? raw) {
+    final value = raw is String ? raw.trim().toLowerCase() : '';
+    for (final size in StartMenuSize.values) {
+      if (size.wire.toLowerCase() == value) return size;
+    }
+    return StartMenuSize.standard;
+  }
+}
+
+/// Layout + visual metrics for one [StartMenuSize]. Shared by the Start Menu
+/// widget (panel size, columns, icon/typography scale) and the settings app.
+class StartMenuLayoutSpec {
+  const StartMenuLayoutSpec({
+    required this.size,
+    required this.label,
+    required this.width,
+    required this.height,
+    required this.radius,
+    required this.scale,
+    required this.columns,
+    required this.folderColumns,
+    required this.letterColumns,
+    required this.gridAspect,
+    required this.folderAspect,
+  });
+
+  final StartMenuSize size;
+  final String label;
+  final double width;
+  final double height;
+  final double radius;
+
+  /// Uniform multiplier applied to icons, typography, paddings and spacing.
+  final double scale;
+  final int columns;
+  final int folderColumns;
+  final int letterColumns;
+  final double gridAspect;
+  final double folderAspect;
+
+  String get summary =>
+      '$label · ${width.round()} × ${height.round()} · $columns 列 · 图标 ×${scale.toStringAsFixed(2)}';
+
+  static const StartMenuLayoutSpec compact = StartMenuLayoutSpec(
+    size: StartMenuSize.compact,
+    label: '紧凑',
+    width: 548,
+    height: 496,
+    radius: 24,
+    scale: 1.0,
+    columns: 5,
+    folderColumns: 4,
+    letterColumns: 7,
+    gridAspect: 1.04,
+    folderAspect: 0.92,
+  );
+
+  static const StartMenuLayoutSpec standard = StartMenuLayoutSpec(
+    size: StartMenuSize.standard,
+    label: '标准',
+    width: 668,
+    height: 600,
+    radius: 28,
+    scale: 1.22,
+    columns: 5,
+    folderColumns: 4,
+    letterColumns: 8,
+    gridAspect: 1.04,
+    folderAspect: 0.92,
+  );
+
+  static const StartMenuLayoutSpec large = StartMenuLayoutSpec(
+    size: StartMenuSize.large,
+    label: '大',
+    width: 820,
+    height: 720,
+    radius: 32,
+    scale: 1.46,
+    columns: 6,
+    folderColumns: 5,
+    letterColumns: 9,
+    gridAspect: 0.98,
+    folderAspect: 0.95,
+  );
+
+  static const StartMenuLayoutSpec extraLarge = StartMenuLayoutSpec(
+    size: StartMenuSize.extraLarge,
+    label: '超大',
+    width: 900,
+    height: 800,
+    radius: 34,
+    scale: 1.60,
+    columns: 7,
+    folderColumns: 5,
+    letterColumns: 10,
+    gridAspect: 0.85,
+    folderAspect: 0.90,
+  );
+
+  static StartMenuLayoutSpec of(StartMenuSize size) => switch (size) {
+        StartMenuSize.compact => compact,
+        StartMenuSize.standard => standard,
+        StartMenuSize.large => large,
+        StartMenuSize.extraLarge => extraLarge,
+      };
+}
+
 class AppWindowInstance {
   const AppWindowInstance({
     required this.hwnd,
@@ -884,6 +1012,8 @@ class ClashPanelState {
     this.mode = '',
     this.controllerAvailable = false,
     this.canSwitchNodes = false,
+    this.controllerConfigured = false,
+    this.controllerAddress = '',
     this.defaultGroup = '',
     this.statusMessage = '',
     this.trafficAvailable = false,
@@ -909,6 +1039,8 @@ class ClashPanelState {
       mode: (map['mode'] as String?) ?? '',
       controllerAvailable: (map['controllerAvailable'] as bool?) ?? false,
       canSwitchNodes: (map['canSwitchNodes'] as bool?) ?? false,
+      controllerConfigured: (map['controllerConfigured'] as bool?) ?? false,
+      controllerAddress: (map['controllerAddress'] as String?) ?? '',
       defaultGroup: (map['defaultGroup'] as String?) ?? '',
       statusMessage: (map['statusMessage'] as String?) ?? '',
       trafficAvailable: (map['trafficAvailable'] as bool?) ?? false,
@@ -925,6 +1057,13 @@ class ClashPanelState {
   final String mode;
   final bool controllerAvailable;
   final bool canSwitchNodes;
+
+  /// Whether the user has saved a manual external-controller address/secret
+  /// override from the proxy panel.
+  final bool controllerConfigured;
+
+  /// Effective controller endpoint (without scheme), e.g. `127.0.0.1:9090`.
+  final String controllerAddress;
   final String defaultGroup;
   final String statusMessage;
   final bool trafficAvailable;
@@ -956,6 +1095,69 @@ class ClashPanelState {
     }
     return groups.first;
   }
+}
+
+/// User-saved Clash external-controller connection settings surfaced in the
+/// proxy panel's controller settings page.
+class ClashControllerConfig {
+  const ClashControllerConfig({
+    this.controller = '',
+    this.secret = '',
+    this.overrideSet = false,
+    this.effectiveController = '',
+    this.autoDetected = false,
+  });
+
+  factory ClashControllerConfig.fromMap(Map<Object?, Object?> map) {
+    return ClashControllerConfig(
+      controller: ((map['controller'] as String?) ?? '').trim(),
+      secret: ((map['secret'] as String?) ?? '').trim(),
+      overrideSet: (map['overrideSet'] as bool?) ?? false,
+      effectiveController:
+          ((map['effectiveController'] as String?) ?? '').trim(),
+      autoDetected: (map['autoDetected'] as bool?) ?? false,
+    );
+  }
+
+  /// Saved manual controller address (empty means "use default 127.0.0.1:9090"
+  /// when [overrideSet] is true).
+  final String controller;
+
+  /// Saved controller secret (Bearer token).
+  final String secret;
+
+  /// Whether a manual override is currently saved on disk.
+  final bool overrideSet;
+
+  /// Effective endpoint used right now (manual override or auto-detected).
+  final String effectiveController;
+
+  /// True when the effective endpoint was auto-detected from the proxy client.
+  final bool autoDetected;
+}
+
+/// Result of saving / testing the Clash controller connection.
+class ClashControllerResult {
+  const ClashControllerResult({
+    this.saved = false,
+    this.reachable = false,
+    this.version = '',
+    this.message = '',
+  });
+
+  factory ClashControllerResult.fromMap(Map<Object?, Object?> map) {
+    return ClashControllerResult(
+      saved: (map['saved'] as bool?) ?? false,
+      reachable: (map['reachable'] as bool?) ?? false,
+      version: ((map['version'] as String?) ?? '').trim(),
+      message: ((map['message'] as String?) ?? '').trim(),
+    );
+  }
+
+  final bool saved;
+  final bool reachable;
+  final String version;
+  final String message;
 }
 
 class EverythingStatus {
@@ -1208,6 +1410,7 @@ class GlassTuningConfig {
     this.iconSize = 24.0,
     this.iconSpacing = 6.0,
     this.popupScale = 1.0,
+    this.startMenuSize = StartMenuSize.standard,
     // Liquid glass optical parameters
     this.blur = 1.6,
     this.frost = 7.0,
@@ -1248,6 +1451,7 @@ class GlassTuningConfig {
   final double iconSize;
   final double iconSpacing;
   final double popupScale;
+  final StartMenuSize startMenuSize;
 
   // Optics
   final double blur;
@@ -1292,6 +1496,7 @@ class GlassTuningConfig {
     double? iconSize,
     double? iconSpacing,
     double? popupScale,
+    StartMenuSize? startMenuSize,
     double? blur,
     double? frost,
     double? frostOpacity,
@@ -1328,6 +1533,7 @@ class GlassTuningConfig {
       iconSize: iconSize ?? this.iconSize,
       iconSpacing: iconSpacing ?? this.iconSpacing,
       popupScale: popupScale ?? this.popupScale,
+      startMenuSize: startMenuSize ?? this.startMenuSize,
       blur: blur ?? this.blur,
       frost: frost ?? this.frost,
       frostOpacity: frostOpacity ?? this.frostOpacity,
@@ -1425,6 +1631,7 @@ class GlassTuningConfig {
         'iconSize': iconSize,
         'iconSpacing': iconSpacing,
         'popupScale': popupScale,
+        'startMenuSize': startMenuSize.wire,
         'blur': blur,
         'frost': frost,
         'frostOpacity': frostOpacity,
@@ -1478,6 +1685,7 @@ class GlassTuningConfig {
       iconSize: readDouble('iconSize', 24.0, 18.0, 32.0),
       iconSpacing: readDouble('iconSpacing', 6.0, 0.0, 24.0),
       popupScale: readDouble('popupScale', 1.0, 0.75, 1.25),
+      startMenuSize: StartMenuSize.fromWire(map['startMenuSize']),
       blur: readDouble('blur', 1.6, 0.0, 10.0),
       frost: readDouble('frost', 7.0, 0.0, 24.0),
       frostOpacity: readDouble('frostOpacity', 0.28, 0.0, 0.90),

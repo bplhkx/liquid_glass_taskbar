@@ -12,6 +12,7 @@ import 'package:liquid_glass_taskbar/installer/liquid_glass_installer_app.dart';
 import 'package:liquid_glass_taskbar/main.dart';
 import 'package:liquid_glass_taskbar/models/taskbar_models.dart';
 import 'package:liquid_glass_taskbar/settings/liquid_glass_settings_app.dart';
+import 'package:liquid_glass_taskbar/utils/pinyin_search.dart';
 import 'package:liquid_glass_taskbar/widgets/liquid_bubble_lens.dart';
 import 'package:liquid_glass_taskbar/widgets/liquid_context_menu.dart';
 import 'package:liquid_glass_taskbar/widgets/liquid_control_center.dart';
@@ -3574,6 +3575,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('从开始菜单取消固定'), findsOneWidget);
     expect(find.text('打开文件位置'), findsOneWidget);
+    // In-panel context menu is a real frosted glass surface (backdrop blur).
+    expect(find.byType(BackdropFilter), findsWidgets);
     await tester.tap(find.text('打开文件位置'));
     await tester.pumpAndSettle();
     expect(located.single.name, 'Alpha');
@@ -3858,5 +3861,413 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('剩余流量'), findsNothing);
     expect(find.text('代理模式'), findsOneWidget);
+  });
+
+  test('PinyinSearch indexes full Pinyin and initials for CJK names', () {
+    expect(PinyinSearch.score('微信', 'weixin'), 2);
+    expect(PinyinSearch.score('微信', 'wx'), 2);
+    expect(PinyinSearch.score('微信', 'wei'), 3);
+    expect(PinyinSearch.score('给梨加速器', 'geili'), isNotNull);
+    expect(PinyinSearch.score('给梨加速器', 'gljsq'), isNotNull);
+    expect(PinyinSearch.score('网易云音乐', 'wyy'), isNotNull);
+    // Plain ASCII names are matched via substring search, not Pinyin.
+    expect(PinyinSearch.score('Microsoft Edge', 'edge'), isNull);
+  });
+
+  testWidgets(
+      'Start Menu search matches apps by Pinyin full spelling and initials',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    const weixin = StartMenuAppItem(
+      name: '微信',
+      targetPath: r'C:\Apps\WeChat.exe',
+      iconSlot: 1,
+    );
+    const geili = StartMenuAppItem(
+      name: '给梨加速器',
+      targetPath: r'C:\Apps\glacc.exe',
+      iconSlot: 2,
+    );
+    const edge = StartMenuAppItem(
+      name: 'Microsoft Edge',
+      targetPath: r'C:\Apps\msedge.exe',
+      iconSlot: 3,
+    );
+
+    await tester.pumpWidget(
+      LiquidGlassWidgets.wrap(
+        adaptiveQuality: false,
+        respectSystemAccessibility: false,
+        theme: const GlassThemeData.ios27(brightness: Brightness.dark),
+        child: MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: LiquidStartMenu(
+                isDarkGlass: true,
+                data: StartMenuData(
+                  userName: 'Dev',
+                  revision: 1,
+                  apps: const <StartMenuAppItem>[weixin, geili, edge],
+                  recentApps: const <StartMenuAppItem>[],
+                ),
+                pinnedWindows: const [],
+                iconAtlasTextureId: 101,
+                iconAtlasCols: 16,
+                iconAtlasRows: 16,
+                startMenuAtlasTextureId: 202,
+                startMenuAtlasCols: 24,
+                startMenuAtlasRows: 24,
+                onLaunchPath: (_) {},
+                onPinApp: (_, _) {},
+                onPowerAction: (_) {},
+                onDismiss: () {},
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final searchField = find.byKey(const ValueKey('start_menu_search_text_field'));
+
+    await tester.enterText(searchField, 'weixin');
+    await tester.pumpAndSettle();
+    expect(find.text('微信'), findsOneWidget);
+    expect(find.text('给梨加速器'), findsNothing);
+    expect(find.text('Microsoft Edge'), findsNothing);
+    expect(find.text('搜索结果 (1)'), findsOneWidget);
+
+    await tester.enterText(searchField, 'gljsq');
+    await tester.pumpAndSettle();
+    expect(find.text('给梨加速器'), findsOneWidget);
+    expect(find.text('微信'), findsNothing);
+
+    await tester.enterText(searchField, 'wx');
+    await tester.pumpAndSettle();
+    expect(find.text('微信'), findsOneWidget);
+    expect(find.text('给梨加速器'), findsNothing);
+
+    await tester.enterText(searchField, 'edge');
+    await tester.pumpAndSettle();
+    expect(find.text('Microsoft Edge'), findsOneWidget);
+    expect(find.text('微信'), findsNothing);
+
+    // IME composing state (Microsoft Pinyin inserts apostrophes between
+    // syllables): search still responds live before the candidate is committed.
+    final controller = tester.widget<TextField>(searchField).controller!;
+    controller.value = const TextEditingValue(
+      text: "gei'li",
+      selection: TextSelection.collapsed(offset: 6),
+      composing: TextRange(start: 0, end: 6),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('给梨加速器'), findsOneWidget);
+    expect(find.text('微信'), findsNothing);
+  });
+
+  testWidgets(
+      'Start Menu size presets drive panel size, grid columns and icon scale',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1400, 1000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    const appA = StartMenuAppItem(
+      name: 'Alpha',
+      targetPath: r'C:\Apps\alpha.exe',
+      iconSlot: 1,
+    );
+    const appB = StartMenuAppItem(
+      name: 'Beta',
+      targetPath: r'C:\Apps\beta.exe',
+      iconSlot: 2,
+    );
+
+    Future<void> pumpMenu(StartMenuSize size) async {
+      await tester.pumpWidget(
+        LiquidGlassWidgets.wrap(
+          adaptiveQuality: false,
+          respectSystemAccessibility: false,
+          theme: const GlassThemeData.ios27(brightness: Brightness.dark),
+          child: MaterialApp(
+            home: Scaffold(
+              body: Center(
+                child: LiquidStartMenu(
+                  isDarkGlass: true,
+                  size: size,
+                  data: StartMenuData(
+                    userName: 'Dev',
+                    pinnedLayout: const <StartPinnedEntry>[
+                      StartPinnedApp(app: appA),
+                      StartPinnedApp(app: appB),
+                    ],
+                  ),
+                  pinnedWindows: const [],
+                  iconAtlasTextureId: -1,
+                  iconAtlasCols: 16,
+                  iconAtlasRows: 16,
+                  startMenuAtlasTextureId: -1,
+                  startMenuAtlasCols: 24,
+                  startMenuAtlasRows: 24,
+                  onLaunchPath: (_) {},
+                  onPinApp: (_, _) {},
+                  onPowerAction: (_) {},
+                  onDismiss: () {},
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    int columnsOfGrid() {
+      final grid = tester.widget<GridView>(find.byType(GridView).first);
+      final delegate =
+          grid.gridDelegate as SliverGridDelegateWithFixedCrossAxisCount;
+      return delegate.crossAxisCount;
+    }
+
+    // Default widget size stays the compact 548×496 5-column layout.
+    await pumpMenu(StartMenuSize.compact);
+    expect(tester.getSize(find.byType(LiquidStartMenu)), const Size(548, 496));
+    expect(columnsOfGrid(), 5);
+
+    await pumpMenu(StartMenuSize.standard);
+    expect(tester.getSize(find.byType(LiquidStartMenu)), const Size(668, 600));
+    expect(columnsOfGrid(), 5);
+
+    await pumpMenu(StartMenuSize.large);
+    expect(tester.getSize(find.byType(LiquidStartMenu)), const Size(820, 720));
+    expect(columnsOfGrid(), 6);
+
+    await pumpMenu(StartMenuSize.extraLarge);
+    expect(tester.getSize(find.byType(LiquidStartMenu)), const Size(900, 800));
+    expect(columnsOfGrid(), 7);
+
+    // Model defaults to the new larger standard size and persists round-trip.
+    expect(const GlassTuningConfig().startMenuSize, StartMenuSize.standard);
+    final json = const GlassTuningConfig(startMenuSize: StartMenuSize.large)
+        .toJsonString();
+    expect(
+      GlassTuningConfig.tryParseJson(json).startMenuSize,
+      StartMenuSize.large,
+    );
+    expect(StartMenuSize.fromWire('bogus'), StartMenuSize.standard);
+    expect(StartMenuLayoutSpec.of(StartMenuSize.standard).width, 668);
+    expect(
+      StartMenuLayoutSpec.of(StartMenuSize.extraLarge).columns, 7,
+    );
+  });
+
+  testWidgets(
+      'Control Center Clash controller settings page saves address and secret, probes and clears',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    String savedController = '';
+    String savedSecret = '';
+    var overrideSet = false;
+    var clearedCount = 0;
+    var refreshCount = 0;
+    final focusRequests = <bool>[];
+
+    const fileState = ClashPanelState(
+      connected: true,
+      clientName: 'FlClash',
+      mode: 'rule',
+      controllerAvailable: false,
+      canSwitchNodes: true,
+      statusMessage: 'file',
+      defaultGroup: '节点选择',
+      groups: [
+        ClashProxyGroup(
+          name: '节点选择',
+          type: 'select',
+          selected: '香港 01',
+          nodes: [ClashProxyNode(name: '香港 01', selected: true)],
+        ),
+      ],
+    );
+
+    await tester.pumpWidget(
+      LiquidGlassWidgets.wrap(
+        adaptiveQuality: false,
+        respectSystemAccessibility: false,
+        theme: const GlassThemeData.ios27(brightness: Brightness.dark),
+        child: MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: LiquidControlCenter(
+                isDarkGlass: true,
+                status: const SystemStatus(),
+                controlState: const ControlCenterState(
+                  ethernetConnected: true,
+                  clashConnected: true,
+                  clashMode: 'rule',
+                ),
+                volume: 0.5,
+                onVolumeChanged: (_) {},
+                onToggleMute: () {},
+                onSelectAudioDevice: (_) {},
+                onDisconnectWifi: () {},
+                onRunAction: (_) {},
+                onSelectClashMode: (_) {},
+                clashPanelState: fileState,
+                onRequestClashPanelState: () async {
+                  refreshCount++;
+                },
+                onSelectClashNode: (group, node) async {},
+                onGetClashControllerConfig: () async => ClashControllerConfig(
+                  controller: savedController,
+                  secret: savedSecret,
+                  overrideSet: overrideSet,
+                  effectiveController: '127.0.0.1:9090',
+                  autoDetected: !overrideSet,
+                ),
+                onSaveClashController: (controller, secret) async {
+                  savedController = controller;
+                  savedSecret = secret;
+                  overrideSet = true;
+                  return const ClashControllerResult(
+                    saved: true,
+                    reachable: true,
+                    version: 'v1.19.0',
+                    message: 'ok',
+                  );
+                },
+                onClearClashController: () async {
+                  clearedCount++;
+                  savedController = '';
+                  savedSecret = '';
+                  overrideSet = false;
+                },
+                onRequestOverlayFocus: focusRequests.add,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('代理模式'));
+    await tester.pumpAndSettle();
+    expect(find.text('填写密钥'), findsOneWidget);
+
+    await tester.tap(find.text('填写密钥'));
+    await tester.pumpAndSettle();
+    expect(find.text('控制器连接'), findsOneWidget);
+    // Typing inside the non-activating Control Center requests overlay focus.
+    expect(focusRequests, <bool>[true]);
+    expect(
+      tester.widget<TextField>(
+        find.byKey(const ValueKey('clash_controller_address_field')),
+      ).focusNode!.hasFocus,
+      isTrue,
+    );
+
+    // Address is prefilled with the effective endpoint, secret stays editable.
+    final addressField = tester.widget<TextField>(
+      find.byKey(const ValueKey('clash_controller_address_field')),
+    );
+    expect(addressField.controller!.text, '127.0.0.1:9090');
+    final secretField = tester.widget<TextField>(
+      find.byKey(const ValueKey('clash_controller_secret_field')),
+    );
+    expect(secretField.obscureText, isTrue);
+
+    await tester.enterText(
+      find.byKey(const ValueKey('clash_controller_address_field')),
+      '127.0.0.1:9097',
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('clash_controller_secret_field')),
+      'my-secret-123',
+    );
+    final refreshBeforeSave = refreshCount;
+    await tester.tap(find.byKey(const ValueKey('clash_controller_save_button')));
+    await tester.pumpAndSettle();
+
+    expect(savedController, '127.0.0.1:9097');
+    expect(savedSecret, 'my-secret-123');
+    expect(refreshCount, greaterThan(refreshBeforeSave));
+    expect(find.textContaining('连接成功'), findsOneWidget);
+    expect(find.textContaining('v1.19.0'), findsOneWidget);
+
+    // Saved override exposes the clear button; clearing restores auto-detect.
+    expect(find.byKey(const ValueKey('clash_controller_clear_button')),
+        findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('clash_controller_clear_button')));
+    await tester.pumpAndSettle();
+    expect(clearedCount, 1);
+    expect(find.textContaining('已清除手动配置'), findsOneWidget);
+    expect(find.byKey(const ValueKey('clash_controller_clear_button')),
+        findsNothing);
+
+    // Back button returns from controller settings to the proxy panel and
+    // releases the temporary overlay focus.
+    await tester.tap(find.text('返回'));
+    await tester.pumpAndSettle();
+    expect(find.text('填写密钥'), findsOneWidget);
+    expect(find.text('控制器连接'), findsNothing);
+    expect(focusRequests, <bool>[true, false]);
+  });
+
+  testWidgets(
+      'LiquidPopupShell entrance settles monotonically without post-open bounce jitter',
+      (WidgetTester tester) async {
+    final samples =
+        <({double dy, double sx, double sy, double opacity})>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: LiquidPopupShell(
+              motion: LiquidPopupMotion.bouncyPop,
+              width: 320,
+              height: 180,
+              radius: 20,
+              isDarkGlass: true,
+              glassSettings: const LiquidGlassSettings(),
+              onMotionFrame: (dy, sx, sy, opacity) => samples.add(
+                (dy: dy, sx: sx, sy: sy, opacity: opacity),
+              ),
+              child: const SizedBox.expand(),
+            ),
+          ),
+        ),
+      ),
+    );
+    for (var i = 0; i < 72; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    expect(samples.length, greaterThan(8));
+
+    for (var i = 1; i < samples.length; i++) {
+      // Scale only grows toward 1.0 (never overshoots > 1.0, never bounces
+      // back down), and vertical offset only decays toward 0.
+      expect(samples[i].sx, greaterThanOrEqualTo(samples[i - 1].sx - 1e-6));
+      expect(samples[i].sy, greaterThanOrEqualTo(samples[i - 1].sy - 1e-6));
+      expect(samples[i].dy, lessThanOrEqualTo(samples[i - 1].dy + 1e-6));
+      expect(samples[i].sx, lessThanOrEqualTo(1.0 + 1e-6));
+      expect(samples[i].sy, lessThanOrEqualTo(1.0 + 1e-6));
+      expect(samples[i].dy, greaterThanOrEqualTo(-1e-6));
+    }
+    final last = samples.last;
+    expect(last.sx, closeTo(1.0, 1e-6));
+    expect(last.sy, closeTo(1.0, 1e-6));
+    expect(last.dy, closeTo(0.0, 1e-6));
+    expect(last.opacity, closeTo(1.0, 1e-6));
   });
 }
