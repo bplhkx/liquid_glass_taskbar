@@ -3418,13 +3418,29 @@ void TaskbarShell::ApplyWindowRegion(int width_px,
     const int union_top_px = std::max(0, total_height_px - bottom_zone_px);
     rgn = CreateRectRgn(0, union_top_px, width_px, total_height_px);
   } else if (is_docked_) {
-    rgn = CreateRectRgn(visible_bar_rc.left, visible_bar_rc.top,
+    // Keep 1 logical px of anti-aliased top-rim headroom in the HRGN so the
+    // settled docked region does not chop Flutter's bright top rim pixel row
+    // when the morph ends (which showed up as a full-width rim "flicker").
+    const int aa_pad_px =
+        std::max(1, static_cast<int>(std::ceil(dpr)));
+    const int rgn_top_px =
+        std::max(0, static_cast<int>(visible_bar_rc.top) - aa_pad_px);
+    rgn = CreateRectRgn(visible_bar_rc.left, rgn_top_px,
                         visible_bar_rc.right, visible_bar_rc.bottom);
   } else {
     const int bar_diam = gdi_diam_for_superellipse(bar_corner_radius_logical_);
-    rgn = CreateRoundRectRgn(visible_bar_rc.left, visible_bar_rc.top,
-                             visible_bar_rc.right + 1,
-                             visible_bar_rc.bottom + 1, bar_diam, bar_diam);
+    const int aa_pad_px =
+        std::max(1, static_cast<int>(std::ceil(dpr)));
+    const int rgn_left_px =
+        std::max(0, static_cast<int>(visible_bar_rc.left) - aa_pad_px);
+    const int rgn_top_px =
+        std::max(0, static_cast<int>(visible_bar_rc.top) - aa_pad_px);
+    rgn = CreateRoundRectRgn(rgn_left_px, rgn_top_px,
+                             static_cast<int>(visible_bar_rc.right) + 1 +
+                                 aa_pad_px,
+                             static_cast<int>(visible_bar_rc.bottom) + 1 +
+                                 aa_pad_px,
+                             bar_diam, bar_diam);
   }
   if (!rgn) {
     return;
