@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/services.dart';
@@ -268,6 +269,13 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
   String? _poppingKey;
   Timer? _popTimer;
 
+  // Drag-an-app-out-of-a-folder state.
+  StartMenuAppItem? _folderDragApp;
+  String? _folderDragFolderId;
+  Offset? _folderDragLocal;
+  bool _folderDragOutside = false;
+  final GlobalKey _folderGridKey = GlobalKey();
+
   _StartContextMenuState? _contextMenu;
   _RenameFolderState? _renameFolder;
 
@@ -287,9 +295,20 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
         (e) => e is StartPinnedFolder && e.folderId == _openFolderId,
       );
       if (!stillExists) {
+        final closedFolderId = _openFolderId;
         _openFolderId = null;
+        if (_folderDragFolderId == closedFolderId) {
+          _resetFolderDragState();
+        }
       }
     }
+  }
+
+  void _resetFolderDragState() {
+    _folderDragApp = null;
+    _folderDragFolderId = null;
+    _folderDragLocal = null;
+    _folderDragOutside = false;
   }
 
   @override
@@ -469,7 +488,7 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
   bool get _canEditLayout =>
       widget.data.pinnedLayout != null && widget.onUpdatePinnedLayout != null;
 
-  void _commitLayout(List<StartPinnedEntry> next) {
+  void _commitLayout(List<StartPinnedEntry> next, {String? closeFolderId}) {
     if (widget.data.pinnedLayout == null) return;
     // Drop any hovered bubble before tiles are removed/reordered so a
     // disposing LiquidBubbleItem never notifies while the tree is locked.
@@ -477,6 +496,9 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
     setState(() {
       _localLayout = next;
       _contextMenu = null;
+      if (closeFolderId != null && _openFolderId == closeFolderId) {
+        _openFolderId = null;
+      }
     });
     widget.onUpdatePinnedLayout?.call(next);
   }
@@ -484,7 +506,10 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
   void _closeFolder() {
     if (_openFolderId == null) return;
     _pinnedBubbleCtrl.clearHover();
-    setState(() => _openFolderId = null);
+    setState(() {
+      _openFolderId = null;
+      _resetFolderDragState();
+    });
   }
 
   void _markPopping(String key) {
@@ -727,16 +752,53 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
   }
 
   void _removeAppFromFolder(StartPinnedFolder folder, StartMenuAppItem app) {
+    _extractAppFromFolder(
+      folder.folderId,
+      app,
+      closeFolder: _openFolderId == folder.folderId,
+      popExtracted: true,
+    );
+  }
+
+  // Removes [app] from the folder and promotes it to a standalone pinned tile
+  // right after the folder (or replaces the folder with the remaining app(s)
+  // followed by the extracted app when only one child would be left behind).
+  void _extractAppFromFolder(
+    String folderId,
+    StartMenuAppItem app, {
+    bool closeFolder = false,
+    bool popExtracted = false,
+  }) {
     final layout = List<StartPinnedEntry>.from(_layout);
     final index = layout.indexWhere(
-      (e) => e is StartPinnedFolder && e.folderId == folder.folderId,
+      (e) => e is StartPinnedFolder && e.folderId == folderId,
     );
     if (index < 0) return;
     final latest = layout[index] as StartPinnedFolder;
+    if (!latest.apps.any((a) => _sameStartApp(a, app))) return;
     final remaining = latest.apps
         .where((a) => !_sameStartApp(a, app))
         .toList(growable: false);
-    _commitLayout(_replaceFolderAt(layout, index, remaining));
+    final next = <StartPinnedEntry>[];
+    for (var i = 0; i < layout.length; i++) {
+      if (i != index) {
+        next.add(layout[i]);
+        continue;
+      }
+      if (remaining.length >= 2) {
+        next.add(latest.copyWith(apps: remaining));
+        next.add(StartPinnedApp(app: app));
+      } else {
+        for (final rem in remaining) {
+          next.add(StartPinnedApp(app: rem));
+        }
+        next.add(StartPinnedApp(app: app));
+      }
+    }
+    _commitLayout(next, closeFolderId: closeFolder ? folderId : null);
+    if (popExtracted) {
+      _markPopping(StartPinnedApp(app: app).key);
+    }
   }
 
   void _dissolveFolder(StartPinnedFolder folder) {
@@ -980,6 +1042,68 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
       _hoverMergeKey = null;
       _insertIndex = null;
     });
+  }
+
+  Offset? _panelLocalFromGlobal(Offset globalPosition) {
+    final box = _panelRootKey.currentContext?.findRenderObject();
+    if (box is! RenderBox || !box.hasSize) return null;
+    return box.globalToLocal(globalPosition);
+  }
+
+  bool _isPointerOutsideFolderGrid(Offset globalPosition) {
+    final box = _folderGridKey.currentContext?.findRenderObject();
+    if (box is! RenderBox || !box.hasSize) return false;
+    final local = box.globalToLocal(globalPosition);
+    return !(Offset.zero & box.size).contains(local);
+  }
+
+  void _handleFolderAppPanStart(
+    StartPinnedFolder folder,
+    StartMenuAppItem app,
+    DragStartDetails details,
+  ) {
+    if (!_canEditLayout) return;
+    _pinnedBubbleCtrl.clearHover();
+    final local = _panelLocalFromGlobal(details.globalPosition);
+    final outside = _isPointerOutsideFolderGrid(details.globalPosition);
+    setState(() {
+      _contextMenu = null;
+      _folderDragApp = app;
+      _folderDragFolderId = folder.folderId;
+      _folderDragLocal = local;
+      _folderDragOutside = outside;
+    });
+  }
+
+  void _handleFolderAppPanUpdate(DragUpdateDetails details) {
+    if (_folderDragApp == null) return;
+    final local = _panelLocalFromGlobal(details.globalPosition);
+    final outside = _isPointerOutsideFolderGrid(details.globalPosition);
+    setState(() {
+      _folderDragLocal = local;
+      _folderDragOutside = outside;
+    });
+  }
+
+  void _handleFolderAppPanEnd(DragEndDetails details) {
+    final app = _folderDragApp;
+    final folderId = _folderDragFolderId;
+    final outside = _folderDragOutside;
+    if (app == null) return;
+    setState(_resetFolderDragState);
+    if (outside && folderId != null) {
+      _extractAppFromFolder(
+        folderId,
+        app,
+        closeFolder: true,
+        popExtracted: true,
+      );
+    }
+  }
+
+  void _handleFolderAppPanCancel() {
+    if (_folderDragApp == null) return;
+    setState(_resetFolderDragState);
   }
 
   void _ensureSearchItemVisible(int index) {
@@ -1696,7 +1820,7 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
                         ),
                         cursorColor: accent,
                         decoration: InputDecoration(
-                          hintText: '搜索应用 / 拼音',
+                          hintText: '搜索',
                           hintStyle: TextStyle(color: subFg, fontSize: 13 * s),
                           border: InputBorder.none,
                           isDense: true,
@@ -2028,6 +2152,12 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
               subFg: subFg,
               surfaceBg: surfaceBg,
               surfaceBorder: surfaceBorder,
+              accent: accent,
+            ),
+          if (_folderDragApp != null && _folderDragLocal != null)
+            _buildFolderDragGhost(
+              isDark: isDark,
+              fg: fg,
               accent: accent,
             ),
         ],
@@ -2479,6 +2609,8 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
   }) {
     final spec = _spec;
     final s = spec.scale;
+    final draggingFromThisFolder = _folderDragApp != null &&
+        _folderDragFolderId == folder.folderId;
     return Padding(
       padding: EdgeInsets.fromLTRB(18 * s, 2 * s, 18 * s, 8 * s),
       child: Column(
@@ -2486,13 +2618,54 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
         children: <Widget>[
           Row(
             children: <Widget>[
-              _FolderHeaderButton(
-                icon: Icons.arrow_back_rounded,
-                label: '返回',
-                fg: accent,
-                scale: s,
-                onTap: _closeFolder,
-              ),
+              if (draggingFromThisFolder)
+                AnimatedContainer(
+                  duration: const Duration(milliseconds: 140),
+                  curve: Curves.easeOutCubic,
+                  padding: EdgeInsets.symmetric(
+                    horizontal: 8 * s,
+                    vertical: 5 * s,
+                  ),
+                  decoration: BoxDecoration(
+                    color: _folderDragOutside
+                        ? accent.withValues(alpha: 0.20)
+                        : Colors.transparent,
+                    borderRadius: BorderRadius.circular(9 * s),
+                    border: Border.all(
+                      color: _folderDragOutside
+                          ? accent.withValues(alpha: 0.72)
+                          : Colors.transparent,
+                      width: 0.9 * s,
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Icon(
+                        Icons.drive_file_move_outline,
+                        size: 14 * s,
+                        color: accent,
+                      ),
+                      SizedBox(width: 3 * s),
+                      Text(
+                        _folderDragOutside ? '松手移出' : '拖出文件夹',
+                        style: TextStyle(
+                          color: accent,
+                          fontSize: 11.5 * s,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                )
+              else
+                _FolderHeaderButton(
+                  icon: Icons.arrow_back_rounded,
+                  label: '返回',
+                  fg: accent,
+                  scale: s,
+                  onTap: _closeFolder,
+                ),
               SizedBox(width: 8 * s),
               Expanded(
                 child: Text(
@@ -2526,6 +2699,7 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
           SizedBox(height: 6 * s),
           Expanded(
             child: GridView.builder(
+              key: _folderGridKey,
               padding: EdgeInsets.fromLTRB(6 * s, 8 * s, 6 * s, 14 * s),
               gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                 crossAxisCount: spec.folderColumns,
@@ -2536,14 +2710,17 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
               itemCount: folder.apps.length,
               itemBuilder: (context, idx) {
                 final app = folder.apps[idx];
-                return _LayoutAppTile(
+                final isDraggingThis = _folderDragApp != null &&
+                    _folderDragFolderId == folder.folderId &&
+                    _sameStartApp(_folderDragApp!, app);
+                final tile = _LayoutAppTile(
                   id: 'folder_app_${app.effectiveId}_$idx',
                   app: app,
                   icon: _buildStartAppIcon(app, 38 * s, fg),
                   scale: s,
                   fg: fg,
-                  dimmed: false,
-                  highlighted: false,
+                  dimmed: isDraggingThis,
+                  highlighted: isDraggingThis && _folderDragOutside,
                   popping: false,
                   onTap: () => _launchStartApp(app),
                   onSecondaryTapUp: (d) => _openContextMenuAt(
@@ -2556,10 +2733,102 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
                     ),
                   ),
                 );
+                if (!_canEditLayout) return tile;
+                return GestureDetector(
+                  onPanStart: (d) => _handleFolderAppPanStart(folder, app, d),
+                  onPanUpdate: _handleFolderAppPanUpdate,
+                  onPanEnd: _handleFolderAppPanEnd,
+                  onPanCancel: _handleFolderAppPanCancel,
+                  child: tile,
+                );
               },
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildFolderDragGhost({
+    required bool isDark,
+    required Color fg,
+    required Color accent,
+  }) {
+    final spec = _spec;
+    final s = spec.scale;
+    final app = _folderDragApp!;
+    final outside = _folderDragOutside;
+    final ghostW = 86.0 * s;
+    final ghostH = (outside ? 112.0 : 92.0) * s;
+    final center = _folderDragLocal ?? Offset(spec.width * 0.5, spec.height * 0.5);
+    final left =
+        (center.dx - ghostW * 0.5).clamp(4.0, math.max(4.0, spec.width - ghostW - 4.0)).toDouble();
+    final top =
+        (center.dy - 46.0 * s).clamp(4.0, math.max(4.0, spec.height - ghostH - 4.0)).toDouble();
+    return Positioned(
+      left: left,
+      top: top,
+      width: ghostW,
+      child: IgnorePointer(
+        key: const ValueKey('start_folder_drag_ghost'),
+        child: Transform.scale(
+          scale: 1.06,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 140),
+                curve: Curves.easeOutCubic,
+                width: 58 * s,
+                height: 58 * s,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: isDark
+                      ? Colors.white.withValues(alpha: 0.10)
+                      : Colors.white.withValues(alpha: 0.62),
+                  borderRadius: BorderRadius.circular(16 * s),
+                  border: Border.all(
+                    color: outside
+                        ? accent.withValues(alpha: 0.88)
+                        : accent.withValues(alpha: 0.45),
+                    width: (outside ? 1.5 : 1.0) * s,
+                  ),
+                  boxShadow: <BoxShadow>[
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.20),
+                      blurRadius: 16 * s,
+                      offset: Offset(0, 6 * s),
+                    ),
+                  ],
+                ),
+                child: _buildStartAppIcon(app, 38 * s, fg),
+              ),
+              SizedBox(height: 4 * s),
+              Text(
+                app.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: fg,
+                  fontSize: 10.8 * s,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+              if (outside)
+                Padding(
+                  padding: EdgeInsets.only(top: 2 * s),
+                  child: Text(
+                    '松手移出文件夹',
+                    style: TextStyle(
+                      color: accent,
+                      fontSize: 10.0 * s,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
       ),
     );
   }

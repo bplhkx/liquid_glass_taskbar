@@ -1410,6 +1410,7 @@ class GlassTuningConfig {
     // Basic layout parameters
     this.autoWidth = true,
     this.dockOnMaximize = true,
+    this.lockTaskbar = false,
     this.capsuleWidth = 1180.0,
     this.capsuleHeight = 58.0,
     this.cornerRadius = 22.0,
@@ -1451,6 +1452,7 @@ class GlassTuningConfig {
   // Basic layout
   final bool autoWidth;
   final bool dockOnMaximize;
+  final bool lockTaskbar;
   final double capsuleWidth;
   final double capsuleHeight;
   final double cornerRadius;
@@ -1496,6 +1498,7 @@ class GlassTuningConfig {
   GlassTuningConfig copyWith({
     bool? autoWidth,
     bool? dockOnMaximize,
+    bool? lockTaskbar,
     double? capsuleWidth,
     double? capsuleHeight,
     double? cornerRadius,
@@ -1533,6 +1536,7 @@ class GlassTuningConfig {
     return GlassTuningConfig(
       autoWidth: autoWidth ?? this.autoWidth,
       dockOnMaximize: dockOnMaximize ?? this.dockOnMaximize,
+      lockTaskbar: lockTaskbar ?? this.lockTaskbar,
       capsuleWidth: capsuleWidth ?? this.capsuleWidth,
       capsuleHeight: capsuleHeight ?? this.capsuleHeight,
       cornerRadius: cornerRadius ?? this.cornerRadius,
@@ -1631,6 +1635,7 @@ class GlassTuningConfig {
   Map<String, dynamic> toJson() => {
         'autoWidth': autoWidth,
         'dockOnMaximize': dockOnMaximize,
+        'lockTaskbar': lockTaskbar,
         'capsuleWidth': capsuleWidth,
         'capsuleHeight': capsuleHeight,
         'cornerRadius': cornerRadius,
@@ -1685,6 +1690,7 @@ class GlassTuningConfig {
     return GlassTuningConfig(
       autoWidth: readBool('autoWidth', true),
       dockOnMaximize: readBool('dockOnMaximize', true),
+      lockTaskbar: readBool('lockTaskbar', false),
       capsuleWidth: readDouble('capsuleWidth', 1180.0, 680.0, 2400.0),
       capsuleHeight: readDouble('capsuleHeight', 58.0, 48.0, 74.0),
       cornerRadius: readDouble('cornerRadius', 22.0, 12.0, 32.0),

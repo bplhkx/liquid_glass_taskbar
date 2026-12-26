@@ -403,6 +403,7 @@ void main() {
     const custom = GlassTuningConfig(
       autoWidth: false,
       dockOnMaximize: false,
+      lockTaskbar: true,
       capsuleWidth: 1240,
       capsuleHeight: 62,
       cornerRadius: 24,
@@ -427,6 +428,8 @@ void main() {
     final restored = GlassTuningConfig.tryParseJson(custom.toJsonString());
     expect(restored.autoWidth, isFalse);
     expect(restored.dockOnMaximize, isFalse);
+    expect(restored.lockTaskbar, isTrue);
+    expect(const GlassTuningConfig().lockTaskbar, isFalse);
     expect(restored.capsuleWidth, 1240);
     expect(restored.capsuleHeight, 62);
     expect(restored.cornerRadius, 24);
@@ -509,6 +512,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('胶囊尺寸'), findsOneWidget);
     expect(find.text('最大化或分屏时自动平铺'), findsOneWidget);
+    expect(find.text('锁定任务栏'), findsOneWidget);
+    expect(find.text('防止误触拖动 Dock 栏'), findsOneWidget);
     await tester.scrollUntilVisible(
       find.text('呼出菜单大小'),
       200,
@@ -2957,7 +2962,7 @@ void main() {
     expect(floating.topRadius, closeTo(22, 0.01));
     expect(floating.bottomRadius, closeTo(22, 0.01));
     expect(floating.edgeBleed, closeTo(0, 0.01));
-    expect(floating.glassShape, isA<LiquidRoundedSuperellipse>());
+    expect(floating.glassShape, isA<LiquidVerticalRoundedSuperellipse>());
 
     // 2. Mid-morph (p = 0.5): bottom corners flatten ahead of top corners
     final mid = DockMorphGeometry.resolve(
@@ -2998,7 +3003,26 @@ void main() {
       docked.glassBottom + docked.glassHeight,
       closeTo(docked.barTopFromBottom, 0.001),
     );
-    expect(docked.glassShape, isA<LiquidRoundedRectangle>());
+    expect(
+      docked.glassShape,
+      isA<LiquidVerticalRoundedSuperellipse>(),
+    );
+    // Keep the exact same shape class across floating, mid-morph and settled
+    // frames so the shader geometry pipeline never swaps and flashes the
+    // taskbar edge after the dock morph completes.
+    expect(docked.glassShape.runtimeType, floating.glassShape.runtimeType);
+    expect(docked.glassShape.runtimeType, mid.glassShape.runtimeType);
+    final dockedLastFrame = DockMorphGeometry.resolve(
+      rawProgress: 0.999,
+      viewportWidth: 1920,
+      floatingWidth: 1180,
+      floatingHeight: 58,
+      floatingBottom: 10,
+      floatingRadius: 22,
+      dockedHeight: 48,
+      isSettled: false,
+    );
+    expect(docked.glassShape, dockedLastFrame.glassShape);
   });
 
   testWidgets(
@@ -3728,7 +3752,8 @@ void main() {
     final last = updatedLayouts.last;
     expect(last.whereType<StartPinnedFolder>().single.name, '常用工具');
 
-    // Move an app out of the folder -> folder dissolves when one app remains.
+    // Move an app out of the folder -> folder dissolves when one app remains,
+    // and the extracted app returns to the grid as a standalone pinned tile.
     await tester.tapAt(
       tester.getCenter(find.text('Gamma')),
       buttons: kSecondaryMouseButton,
@@ -3737,17 +3762,137 @@ void main() {
     expect(find.text('移出文件夹'), findsOneWidget);
     await tester.tap(find.text('移出文件夹'));
     await tester.pumpAndSettle();
-    // One child left -> the folder auto-dissolves and its app returns to the grid.
+    // One child left -> the folder auto-dissolves and both apps return to the grid.
     expect(updatedLayouts.last.whereType<StartPinnedFolder>(), isEmpty);
-    expect(updatedLayouts.last.length, 2);
+    expect(updatedLayouts.last.length, 3);
     expect(
       updatedLayouts.last.whereType<StartPinnedApp>().map((e) => e.app.name),
-      <String>['Alpha', 'Beta'],
+      <String>['Alpha', 'Beta', 'Gamma'],
     );
     // The dissolved folder returns straight to the pinned grid.
     expect(find.text('Alpha'), findsOneWidget);
     expect(find.text('Beta'), findsOneWidget);
-    expect(find.text('Gamma'), findsNothing);
+    expect(find.text('Gamma'), findsOneWidget);
+  });
+
+  testWidgets(
+      'Start Menu folder apps can be dragged out into standalone pinned tiles',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final updated = <List<StartPinnedEntry>>[];
+    const appA = StartMenuAppItem(
+      name: 'Alpha',
+      targetPath: r'C:\Apps\alpha.exe',
+      iconSlot: 1,
+    );
+    const appB = StartMenuAppItem(
+      name: 'Beta',
+      targetPath: r'C:\Apps\beta.exe',
+      iconSlot: 2,
+    );
+    const appC = StartMenuAppItem(
+      name: 'Gamma',
+      targetPath: r'C:\Apps\gamma.exe',
+      iconSlot: 3,
+    );
+    final layout = <StartPinnedEntry>[
+      const StartPinnedApp(app: appA),
+      const StartPinnedFolder(
+        folderId: 'f1',
+        name: '工具',
+        apps: <StartMenuAppItem>[appB, appC],
+      ),
+    ];
+
+    await tester.pumpWidget(
+      LiquidGlassWidgets.wrap(
+        adaptiveQuality: false,
+        respectSystemAccessibility: false,
+        theme: const GlassThemeData.ios27(brightness: Brightness.dark),
+        child: MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: LiquidStartMenu(
+                isDarkGlass: true,
+                data: StartMenuData(userName: 'Dev', pinnedLayout: layout),
+                pinnedWindows: const [],
+                iconAtlasTextureId: 101,
+                iconAtlasCols: 16,
+                iconAtlasRows: 16,
+                startMenuAtlasTextureId: 202,
+                startMenuAtlasCols: 24,
+                startMenuAtlasRows: 24,
+                onLaunchPath: (_) {},
+                onPinApp: (_, _) {},
+                onPinStartApp: (_) {},
+                onUpdatePinnedLayout: updated.add,
+                onPowerAction: (_) {},
+                onDismiss: () {},
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Search placeholder is simplified to "搜索".
+    final searchField = tester.widget<TextField>(
+      find.byKey(const ValueKey('start_menu_search_text_field')),
+    );
+    expect(searchField.decoration?.hintText, '搜索');
+
+    await tester.tap(find.text('工具'));
+    await tester.pumpAndSettle();
+    expect(find.text('Beta'), findsOneWidget);
+    expect(find.text('Gamma'), findsOneWidget);
+
+    // Releasing while still inside the folder grid keeps the app in the folder.
+    final insideStart = tester.getCenter(find.text('Beta'));
+    final insideGesture =
+        await tester.startGesture(insideStart, kind: PointerDeviceKind.mouse);
+    await tester.pump(const Duration(milliseconds: 16));
+    await insideGesture.moveBy(const Offset(30, 10));
+    await tester.pump();
+    await insideGesture.up();
+    await tester.pumpAndSettle();
+    expect(updated, isEmpty);
+    expect(find.text('Beta'), findsOneWidget);
+
+    // Drag Beta up to the folder header (outside the grid) and release.
+    final backCenter = tester.getCenter(find.text('返回'));
+    final from = tester.getCenter(find.text('Beta'));
+    final gesture =
+        await tester.startGesture(from, kind: PointerDeviceKind.mouse);
+    await tester.pump(const Duration(milliseconds: 16));
+    await gesture.moveBy(const Offset(0, -24));
+    await tester.pump();
+    await gesture.moveTo(backCenter);
+    await tester.pump(const Duration(milliseconds: 16));
+    expect(find.text('松手移出'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('start_folder_drag_ghost')),
+      findsOneWidget,
+    );
+    await gesture.up();
+    await tester.pumpAndSettle();
+
+    expect(updated, isNotEmpty);
+    final entries = updated.last;
+    // Remaining Gamma flattens out of the dissolved folder, followed by the
+    // extracted Beta as an independent pinned app.
+    expect(entries.whereType<StartPinnedFolder>(), isEmpty);
+    expect(
+      entries.whereType<StartPinnedApp>().map((e) => e.app.name),
+      <String>['Alpha', 'Gamma', 'Beta'],
+    );
+    expect(find.text('Alpha'), findsOneWidget);
+    expect(find.text('Gamma'), findsOneWidget);
+    expect(find.text('Beta'), findsOneWidget);
   });
 
   testWidgets(

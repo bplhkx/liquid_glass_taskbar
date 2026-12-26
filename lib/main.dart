@@ -406,14 +406,11 @@ class DockMorphGeometry {
   double get glassWidth => barWidth + edgeBleed * 2.0;
 
   LiquidShape get glassShape {
-    // Only switch to flat LiquidRoundedRectangle once fully settled at 0 radius
-    // so mid-animation frames never stutter on a shape-class pipeline swap.
-    if (isSettled && topRadius <= 0.0 && bottomRadius <= 0.0) {
-      return const LiquidRoundedRectangle(borderRadius: 0.0);
-    }
-    if ((topRadius - bottomRadius).abs() < 0.25) {
-      return LiquidRoundedSuperellipse(borderRadius: topRadius);
-    }
+    // Always use one shape class (superellipse with per-corner radii) through
+    // floating, mid-morph, and settled docked states. Switching shape classes
+    // at rest (e.g. to LiquidRoundedRectangle once corners reach 0) changes the
+    // shader geometry pipeline on the settled frame and causes the taskbar edge
+    // to visibly flicker right after the dock morph completes.
     return LiquidVerticalRoundedSuperellipse(
       topRadius: topRadius,
       bottomRadius: bottomRadius,
@@ -2472,7 +2469,8 @@ class _TaskbarShellPageState extends State<TaskbarShellPage>
                                         isDark,
                                         viewportWidth,
                                         geom.barHeight,
-                                        allowDrag: !_isDocked,
+                                        allowDrag: !_isDocked &&
+                                            !widget.tuning.lockTaskbar,
                                         dockProgress: geom.progress,
                                       ),
                                     ),
