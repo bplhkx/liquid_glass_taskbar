@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/services.dart';
 
@@ -300,6 +301,7 @@ class NativeBridge {
     String aumid = '',
     String shortcutPath = '',
     bool keepOverlayOpen = false,
+    String target = 'taskbar',
   }) async {
     try {
       final res = await _channel.invokeMethod<bool>('pinApp', {
@@ -309,6 +311,7 @@ class NativeBridge {
         'aumid': aumid,
         'shortcutPath': shortcutPath,
         'keepOverlayOpen': keepOverlayOpen,
+        'target': target,
       });
       return res ?? false;
     } catch (_) {}
@@ -319,12 +322,47 @@ class NativeBridge {
     int hwnd = 0,
     String exePath = '',
     String aumid = '',
+    String target = 'taskbar',
   }) async {
     try {
       final res = await _channel.invokeMethod<bool>('unpinApp', {
         'hwnd': hwnd,
         'exePath': exePath,
         if (aumid.isNotEmpty) 'aumid': aumid,
+        'target': target,
+      });
+      return res ?? false;
+    } catch (_) {}
+    return false;
+  }
+
+  Future<bool> setStartPinnedLayout(List<StartPinnedEntry> layout) async {
+    try {
+      final jsonStr = jsonEncode([for (final e in layout) e.toJson()]);
+      final res = await _channel.invokeMethod<bool>('setStartPinnedLayout', {
+        'json': jsonStr,
+      });
+      return res ?? false;
+    } catch (_) {}
+    return false;
+  }
+
+  Future<ClashPanelState> getClashPanelState() async {
+    try {
+      final res = await _channel
+          .invokeMethod<Map<Object?, Object?>>('getClashPanelState');
+      if (res != null) {
+        return ClashPanelState.fromMap(res);
+      }
+    } catch (_) {}
+    return const ClashPanelState();
+  }
+
+  Future<bool> setClashNode(String group, String node) async {
+    try {
+      final res = await _channel.invokeMethod<bool>('setClashNode', {
+        'group': group,
+        'node': node,
       });
       return res ?? false;
     } catch (_) {}

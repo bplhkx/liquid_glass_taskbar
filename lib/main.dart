@@ -483,6 +483,7 @@ class _TaskbarShellPageState extends State<TaskbarShellPage>
   late List<AppWindowItem> _windows = widget.initialWindows;
   late SystemStatus _systemStatus = widget.initialSystemStatus;
   late ControlCenterState _controlState = widget.initialControlCenterState;
+  ClashPanelState _clashPanelState = const ClashPanelState();
   late StartMenuData _startMenuData = widget.initialStartMenuData;
   bool _startMenuLoading = false;
   late List<TrayIconItem> _trayIcons = widget.initialTrayIcons;
@@ -968,6 +969,78 @@ class _TaskbarShellPageState extends State<TaskbarShellPage>
     final state = await NativeBridge.instance.getControlCenterState();
     if (!mounted) return;
     setState(() => _controlState = state);
+  }
+
+  Future<void> _refreshClashPanelState() async {
+    if (!widget.enableNativeBridge) return;
+    final state = await NativeBridge.instance.getClashPanelState();
+    if (!mounted) return;
+    setState(() => _clashPanelState = state);
+  }
+
+  ClashPanelState _applyOptimisticClashNode(
+    ClashPanelState state,
+    String groupName,
+    String nodeName,
+  ) {
+    final groups = <ClashProxyGroup>[
+      for (final group in state.groups)
+        if (group.name == groupName)
+          ClashProxyGroup(
+            name: group.name,
+            type: group.type,
+            selected: nodeName,
+            nodes: <ClashProxyNode>[
+              for (final node in group.nodes)
+                ClashProxyNode(
+                  name: node.name,
+                  selected: node.name == nodeName,
+                ),
+            ],
+          )
+        else
+          group,
+    ];
+    return ClashPanelState(
+      connected: state.connected,
+      clientName: state.clientName,
+      mode: state.mode,
+      controllerAvailable: state.controllerAvailable,
+      canSwitchNodes: state.canSwitchNodes,
+      defaultGroup: state.defaultGroup,
+      statusMessage: state.statusMessage,
+      trafficAvailable: state.trafficAvailable,
+      uploadBytes: state.uploadBytes,
+      downloadBytes: state.downloadBytes,
+      totalBytes: state.totalBytes,
+      expireSec: state.expireSec,
+      groups: groups,
+    );
+  }
+
+  bool _isStartMenuPinnedItem(AppWindowItem item) {
+    final layout = _startMenuData.pinnedLayout;
+    if (layout == null) return false;
+    final aumid = item.aumid.toLowerCase();
+    final exe = item.exePath.toLowerCase();
+    bool matches(StartMenuAppItem app) {
+      final appAumid = app.aumid.toLowerCase();
+      if (aumid.isNotEmpty && appAumid.isNotEmpty && aumid == appAumid) {
+        return true;
+      }
+      if (exe.isNotEmpty) {
+        final target = app.targetPath.toLowerCase();
+        final shortcut = app.shortcutPath.toLowerCase();
+        if (target == exe || shortcut == exe) return true;
+      }
+      return false;
+    }
+
+    for (final entry in layout) {
+      if (entry is StartPinnedApp && matches(entry.app)) return true;
+      if (entry is StartPinnedFolder && entry.apps.any(matches)) return true;
+    }
+    return false;
   }
 
   void _applyStartMenuData(StartMenuData data) {
@@ -1798,6 +1871,36 @@ class _TaskbarShellPageState extends State<TaskbarShellPage>
           }
         },
       ),
+      LiquidContextMenuAction(
+        icon: _isStartMenuPinnedItem(item)
+            ? Icons.remove_circle_outline_rounded
+            : Icons.push_pin_outlined,
+        label: _isStartMenuPinnedItem(item) ? '从开始菜单取消固定' : '固定到开始菜单',
+        onTap: () {
+          _closeOverlay();
+          if (!widget.enableNativeBridge) return;
+          if (_isStartMenuPinnedItem(item)) {
+            unawaited(
+              NativeBridge.instance.unpinApp(
+                hwnd: item.hwnd,
+                exePath: item.exePath,
+                aumid: item.aumid,
+                target: 'start',
+              ),
+            );
+          } else {
+            unawaited(
+              NativeBridge.instance.pinApp(
+                hwnd: item.hwnd,
+                exePath: item.exePath,
+                title: item.displayAppName,
+                aumid: item.aumid,
+                target: 'start',
+              ),
+            );
+          }
+        },
+      ),
       if (item.hwnd != 0 || item.exePath.isNotEmpty)
         LiquidContextMenuAction(
           icon: Icons.folder_open_rounded,
@@ -2549,6 +2652,25 @@ class _TaskbarShellPageState extends State<TaskbarShellPage>
                   }
                 }
               : null,
+          clashPanelState: _clashPanelState,
+          onRequestClashPanelState: _refreshClashPanelState,
+          onSelectClashNode: (group, node) async {
+            setState(() {
+              _clashPanelState = _applyOptimisticClashNode(
+                _clashPanelState,
+                group,
+                node,
+              );
+            });
+            if (!widget.enableNativeBridge) return;
+            final ok = await NativeBridge.instance.setClashNode(group, node);
+            if (!mounted) return;
+            if (ok) {
+              await _refreshClashPanelState();
+            } else {
+              await _refreshClashPanelState();
+            }
+          },
           onRunAction: (action) {
             _closeOverlay();
             if (widget.enableNativeBridge) {
@@ -2655,9 +2777,66 @@ class _TaskbarShellPageState extends State<TaskbarShellPage>
                   aumid: app.aumid,
                   shortcutPath: app.shortcutPath,
                   keepOverlayOpen: true,
+                  target: 'start',
                 ),
               );
             }
+          },
+          onUnpinStartApp: (app) {
+            if (!widget.enableNativeBridge) return;
+            unawaited(
+              NativeBridge.instance.unpinApp(
+                exePath: app.targetPath.isNotEmpty
+                    ? app.targetPath
+                    : app.shortcutPath,
+                aumid: app.aumid,
+                target: 'start',
+              ),
+            );
+          },
+          onPinToTaskbar: (app) {
+            if (!widget.enableNativeBridge) return;
+            unawaited(
+              NativeBridge.instance.pinApp(
+                exePath: app.targetPath.isNotEmpty
+                    ? app.targetPath
+                    : app.shortcutPath,
+                title: app.name,
+                aumid: app.aumid,
+                shortcutPath: app.shortcutPath,
+                keepOverlayOpen: true,
+                target: 'taskbar',
+              ),
+            );
+          },
+          onUnpinFromTaskbar: (app) {
+            if (!widget.enableNativeBridge) return;
+            unawaited(
+              NativeBridge.instance.unpinApp(
+                exePath: app.targetPath.isNotEmpty
+                    ? app.targetPath
+                    : app.shortcutPath,
+                aumid: app.aumid,
+                target: 'taskbar',
+              ),
+            );
+          },
+          onOpenAppLocation: (app) {
+            if (!widget.enableNativeBridge) return;
+            final target = app.targetPath.isNotEmpty
+                ? app.targetPath
+                : app.shortcutPath;
+            if (target.isEmpty) return;
+            NativeBridge.instance.openWindowLocation(
+              hwnd: 0,
+              exePath: target,
+            );
+          },
+          onUpdatePinnedLayout: (layout) {
+            if (!widget.enableNativeBridge) return;
+            unawaited(
+              NativeBridge.instance.setStartPinnedLayout(layout),
+            );
           },
           onPowerAction: (action) {
             _closeOverlay();

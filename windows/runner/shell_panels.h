@@ -54,6 +54,45 @@ struct ClashVergeHotkeyInfo {
   std::string cycle_hotkey;
 };
 
+struct UserDisplayInfo {
+  std::wstring display_name;  // Friendly account name (e.g. "HKX BPL")
+  std::wstring account_name;  // SAM account name (e.g. "BT334")
+  std::wstring avatar_path;   // Absolute path to the Windows account picture
+};
+
+struct ClashProxyNodeInfo {
+  std::string name;
+  std::string type;
+  bool selected = false;
+};
+
+struct ClashProxyGroupInfo {
+  std::string name;
+  std::string type;
+  std::string selected;
+  std::vector<ClashProxyNodeInfo> nodes;
+};
+
+struct ClashTrafficInfo {
+  bool available = false;
+  int64_t upload_bytes = 0;
+  int64_t download_bytes = 0;
+  int64_t total_bytes = 0;
+  int64_t expire_sec = 0;
+};
+
+struct ClashPanelSnapshot {
+  bool connected = false;
+  std::string client_name;  // "Clash Verge" / "FlClash" / ""
+  std::string mode;         // "rule" / "global" / "direct"
+  bool controller_available = false;
+  bool can_switch_nodes = false;
+  std::string default_group;
+  std::string status_message;
+  std::vector<ClashProxyGroupInfo> groups;
+  ClashTrafficInfo traffic;
+};
+
 struct StartMenuAppEntry {
   std::wstring id;                  // Canonical unique id (AUMID or fallback)
   std::wstring aumid;               // System.AppUserModel.ID
@@ -101,6 +140,7 @@ bool SetClashProxyMode(const ClashHotkeyConfig& clash_hotkeys,
 ClashVergeHotkeyInfo QueryClashVergeHotkeyInfo();
 
 std::wstring QueryCurrentUserName();
+UserDisplayInfo QueryCurrentUserDisplayInfo();
 bool QueryWindowsUpdatePending();
 bool InitiatePowerActionWithUpdates(bool restart, bool install_updates);
 
@@ -118,6 +158,24 @@ bool ExtractAppsFolderIconPrgba(const std::wstring& aumid,
                                 int icon_size,
                                 IWICImagingFactory* wic,
                                 std::vector<uint8_t>* out_pixels);
+
+// Extracts an alpha-safe icon for a pinned app/shortcut WITHOUT any shortcut
+// arrow / link overlay badge. Resolves .lnk targets (and custom icon locations)
+// first, then uses IShellItemImageFactory with SIIGBF_ICONONLY / ExtractIconEx.
+bool ExtractPinnedIconPrgba(const std::wstring& exe_path,
+                            const std::wstring& aumid,
+                            const std::wstring& shortcut_path,
+                            int icon_size,
+                            IWICImagingFactory* wic,
+                            std::vector<uint8_t>* out_pixels);
+
+// Clash Verge Rev / FlClash linked proxy panel snapshot: groups, nodes,
+// selected node, mode and subscription traffic counters.
+ClashPanelSnapshot QueryClashPanelSnapshot(const ClashHotkeyConfig& hotkeys);
+
+// Switches the selected node inside a proxy group. Uses the Clash external
+// controller when available and falls back to the FlClash profile database.
+bool SetClashProxyNode(const std::string& group, const std::string& node);
 
 }  // namespace shell_panels
 

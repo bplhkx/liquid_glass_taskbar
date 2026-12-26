@@ -657,13 +657,120 @@ class StartMenuAppItem {
   }
 }
 
+/// One top-level entry in the Start Menu pinned layout: either a single
+/// pinned app or an Android-style folder containing one or more apps.
+sealed class StartPinnedEntry {
+  const StartPinnedEntry();
+
+  String get key;
+
+  Map<String, Object?> toJson();
+
+  factory StartPinnedEntry.fromMap(Map<Object?, Object?> map) {
+    final type = ((map['type'] as String?) ?? '').trim().toLowerCase();
+    if (type == 'folder') {
+      return StartPinnedFolder.fromMap(map);
+    }
+    return StartPinnedApp.fromMap(map);
+  }
+}
+
+class StartPinnedApp extends StartPinnedEntry {
+  const StartPinnedApp({required this.app});
+
+  factory StartPinnedApp.fromMap(Map<Object?, Object?> map) {
+    return StartPinnedApp(app: StartMenuAppItem.fromMap(map));
+  }
+
+  final StartMenuAppItem app;
+
+  @override
+  String get key => app.effectiveId;
+
+  @override
+  Map<String, Object?> toJson() => <String, Object?>{
+        'type': 'app',
+        'id': app.effectiveId,
+        'name': app.name,
+        'aumid': app.aumid,
+        'shortcutPath': app.shortcutPath,
+        'targetPath': app.targetPath,
+        'launchType': app.launchType,
+        'iconSlot': app.iconSlot,
+      };
+}
+
+class StartPinnedFolder extends StartPinnedEntry {
+  const StartPinnedFolder({
+    required this.folderId,
+    required this.name,
+    required this.apps,
+  });
+
+  factory StartPinnedFolder.fromMap(Map<Object?, Object?> map) {
+    final rawApps = map['apps'];
+    final apps = rawApps is List<Object?>
+        ? rawApps
+            .whereType<Map<Object?, Object?>>()
+            .map(StartMenuAppItem.fromMap)
+            .where((a) => a.name.isNotEmpty && a.hasLaunchTarget)
+            .toList(growable: false)
+        : const <StartMenuAppItem>[];
+    final id = ((map['id'] as String?) ?? '').trim();
+    final rawName = ((map['name'] as String?) ?? '').trim();
+    return StartPinnedFolder(
+      folderId: id.isNotEmpty
+          ? id
+          : 'folder:${apps.map((a) => a.effectiveId).join('|').hashCode}',
+      name: rawName.isNotEmpty ? rawName : '文件夹',
+      apps: apps,
+    );
+  }
+
+  final String folderId;
+  final String name;
+  final List<StartMenuAppItem> apps;
+
+  @override
+  String get key => folderId;
+
+  StartPinnedFolder copyWith({String? name, List<StartMenuAppItem>? apps}) {
+    return StartPinnedFolder(
+      folderId: folderId,
+      name: name ?? this.name,
+      apps: apps ?? this.apps,
+    );
+  }
+
+  @override
+  Map<String, Object?> toJson() => <String, Object?>{
+        'type': 'folder',
+        'id': folderId,
+        'name': name,
+        'apps': [
+          for (final app in apps)
+            <String, Object?>{
+              'id': app.effectiveId,
+              'name': app.name,
+              'aumid': app.aumid,
+              'shortcutPath': app.shortcutPath,
+              'targetPath': app.targetPath,
+              'launchType': app.launchType,
+              'iconSlot': app.iconSlot,
+            },
+        ],
+      };
+}
+
 class StartMenuData {
   const StartMenuData({
     this.userName = 'Windows',
+    this.userAvatarPath = '',
     this.revision = 0,
     this.isScanning = false,
     this.apps = const [],
     this.recentApps = const [],
+    this.pinnedLayout,
   });
 
   factory StartMenuData.fromMap(Map<Object?, Object?> map) {
@@ -676,22 +783,179 @@ class StartMenuData {
           .toList(growable: false);
     }
 
+    List<StartPinnedEntry>? parseLayout(Object? raw) {
+      if (raw is! List<Object?>) return null;
+      final entries = <StartPinnedEntry>[];
+      for (final item in raw.whereType<Map<Object?, Object?>>()) {
+        final entry = StartPinnedEntry.fromMap(item);
+        if (entry is StartPinnedApp) {
+          if (entry.app.name.isEmpty || !entry.app.hasLaunchTarget) continue;
+          entries.add(entry);
+        } else if (entry is StartPinnedFolder) {
+          if (entry.apps.isNotEmpty) entries.add(entry);
+        }
+      }
+      return entries;
+    }
+
     return StartMenuData(
       userName: ((map['userName'] as String?) ?? 'Windows').trim().isNotEmpty
           ? ((map['userName'] as String?) ?? 'Windows').trim()
           : 'Windows',
+      userAvatarPath: ((map['userAvatarPath'] as String?) ?? '').trim(),
       revision: (map['revision'] as num?)?.toInt() ?? 0,
       isScanning: (map['isScanning'] as bool?) ?? false,
       apps: parseList(map['apps']),
       recentApps: parseList(map['recentApps']),
+      pinnedLayout: parseLayout(map['pinnedLayout']),
     );
   }
 
   final String userName;
+  final String userAvatarPath;
   final int revision;
   final bool isScanning;
   final List<StartMenuAppItem> apps;
   final List<StartMenuAppItem> recentApps;
+
+  /// Ordered Start Menu pinned layout (apps + folders) owned by the native
+  /// start-pin store. `null` means the payload did not carry one (legacy
+  /// callers / tests), in which case the widget falls back to [pinnedWindows].
+  final List<StartPinnedEntry>? pinnedLayout;
+}
+
+class ClashProxyNode {
+  const ClashProxyNode({required this.name, this.selected = false});
+
+  factory ClashProxyNode.fromMap(Map<Object?, Object?> map) {
+    return ClashProxyNode(
+      name: (map['name'] as String?) ?? '',
+      selected: (map['selected'] as bool?) ?? false,
+    );
+  }
+
+  final String name;
+  final bool selected;
+}
+
+class ClashProxyGroup {
+  const ClashProxyGroup({
+    required this.name,
+    this.type = '',
+    this.selected = '',
+    this.nodes = const [],
+  });
+
+  factory ClashProxyGroup.fromMap(Map<Object?, Object?> map) {
+    final rawNodes = map['nodes'];
+    final nodes = rawNodes is List<Object?>
+        ? rawNodes
+            .whereType<Map<Object?, Object?>>()
+            .map(ClashProxyNode.fromMap)
+            .where((n) => n.name.isNotEmpty)
+            .toList(growable: false)
+        : const <ClashProxyNode>[];
+    return ClashProxyGroup(
+      name: (map['name'] as String?) ?? '',
+      type: (map['type'] as String?) ?? '',
+      selected: (map['selected'] as String?) ?? '',
+      nodes: nodes,
+    );
+  }
+
+  final String name;
+  final String type;
+  final String selected;
+  final List<ClashProxyNode> nodes;
+
+  String get effectiveSelected {
+    if (selected.isNotEmpty) return selected;
+    for (final node in nodes) {
+      if (node.selected) return node.name;
+    }
+    return nodes.isNotEmpty ? nodes.first.name : '';
+  }
+}
+
+class ClashPanelState {
+  const ClashPanelState({
+    this.connected = false,
+    this.clientName = '',
+    this.mode = '',
+    this.controllerAvailable = false,
+    this.canSwitchNodes = false,
+    this.defaultGroup = '',
+    this.statusMessage = '',
+    this.trafficAvailable = false,
+    this.uploadBytes = 0,
+    this.downloadBytes = 0,
+    this.totalBytes = 0,
+    this.expireSec = 0,
+    this.groups = const [],
+  });
+
+  factory ClashPanelState.fromMap(Map<Object?, Object?> map) {
+    final rawGroups = map['groups'];
+    final groups = rawGroups is List<Object?>
+        ? rawGroups
+            .whereType<Map<Object?, Object?>>()
+            .map(ClashProxyGroup.fromMap)
+            .where((g) => g.name.isNotEmpty)
+            .toList(growable: false)
+        : const <ClashProxyGroup>[];
+    return ClashPanelState(
+      connected: (map['connected'] as bool?) ?? false,
+      clientName: (map['clientName'] as String?) ?? '',
+      mode: (map['mode'] as String?) ?? '',
+      controllerAvailable: (map['controllerAvailable'] as bool?) ?? false,
+      canSwitchNodes: (map['canSwitchNodes'] as bool?) ?? false,
+      defaultGroup: (map['defaultGroup'] as String?) ?? '',
+      statusMessage: (map['statusMessage'] as String?) ?? '',
+      trafficAvailable: (map['trafficAvailable'] as bool?) ?? false,
+      uploadBytes: (map['uploadBytes'] as num?)?.toInt() ?? 0,
+      downloadBytes: (map['downloadBytes'] as num?)?.toInt() ?? 0,
+      totalBytes: (map['totalBytes'] as num?)?.toInt() ?? 0,
+      expireSec: (map['expireSec'] as num?)?.toInt() ?? 0,
+      groups: groups,
+    );
+  }
+
+  final bool connected;
+  final String clientName;
+  final String mode;
+  final bool controllerAvailable;
+  final bool canSwitchNodes;
+  final String defaultGroup;
+  final String statusMessage;
+  final bool trafficAvailable;
+  final int uploadBytes;
+  final int downloadBytes;
+  final int totalBytes;
+  final int expireSec;
+  final List<ClashProxyGroup> groups;
+
+  int get usedBytes => uploadBytes + downloadBytes;
+
+  int get remainingBytes {
+    if (totalBytes <= 0) return 0;
+    final left = totalBytes - usedBytes;
+    return left > 0 ? left : 0;
+  }
+
+  bool get hasTraffic => trafficAvailable && totalBytes > 0;
+
+  ClashProxyGroup? groupByName(String? name) {
+    if (groups.isEmpty) return null;
+    if (name != null && name.isNotEmpty) {
+      for (final g in groups) {
+        if (g.name == name) return g;
+      }
+    }
+    for (final g in groups) {
+      if (g.name == defaultGroup) return g;
+    }
+    return groups.first;
+  }
 }
 
 class EverythingStatus {

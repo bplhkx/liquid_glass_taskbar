@@ -26,6 +26,9 @@ class LiquidControlCenter extends StatefulWidget {
     this.onToggleWifi,
     this.onToggleBluetooth,
     this.onSelectClashMode,
+    this.clashPanelState = const ClashPanelState(),
+    this.onRequestClashPanelState,
+    this.onSelectClashNode,
     this.glassSettings,
     this.targetWidth,
     this.targetHeight,
@@ -53,6 +56,9 @@ class LiquidControlCenter extends StatefulWidget {
   final ValueChanged<bool>? onToggleWifi;
   final ValueChanged<bool>? onToggleBluetooth;
   final ValueChanged<String>? onSelectClashMode;
+  final ClashPanelState clashPanelState;
+  final Future<void> Function()? onRequestClashPanelState;
+  final Future<void> Function(String group, String node)? onSelectClashNode;
 
   @override
   State<LiquidControlCenter> createState() => _LiquidControlCenterState();
@@ -61,13 +67,82 @@ class LiquidControlCenter extends StatefulWidget {
 class _LiquidControlCenterState extends State<LiquidControlCenter> {
   final LiquidBubbleController _tilesBubbleCtrl = LiquidBubbleController();
   final LiquidBubbleController _audioBubbleCtrl = LiquidBubbleController();
+  final LiquidBubbleController _clashNodeBubbleCtrl = LiquidBubbleController();
   bool _showAudioDevices = false;
+  bool _showClashPanel = false;
+  bool _clashLoading = false;
+  String? _selectedClashGroup;
+  String? _pendingClashNode;
 
   @override
   void dispose() {
     _tilesBubbleCtrl.dispose();
     _audioBubbleCtrl.dispose();
+    _clashNodeBubbleCtrl.dispose();
     super.dispose();
+  }
+
+  @override
+  void didUpdateWidget(covariant LiquidControlCenter oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_showClashPanel) {
+      final groups = widget.clashPanelState.groups;
+      if (groups.isEmpty) {
+        _selectedClashGroup = null;
+      } else if (_selectedClashGroup == null ||
+          !groups.any((g) => g.name == _selectedClashGroup)) {
+        final fallback = widget.clashPanelState.groupByName(_selectedClashGroup);
+        _selectedClashGroup = fallback?.name ?? groups.first.name;
+      }
+    }
+  }
+
+  Future<void> _openClashPanel() async {
+    final initial = widget.clashPanelState.groupByName(_selectedClashGroup);
+    setState(() {
+      _showAudioDevices = false;
+      _showClashPanel = true;
+      _clashLoading = true;
+      _selectedClashGroup = initial?.name;
+      _pendingClashNode = null;
+    });
+    final request = widget.onRequestClashPanelState;
+    if (request != null) {
+      try {
+        await request();
+      } catch (_) {}
+    }
+    if (!mounted) return;
+    setState(() {
+      _clashLoading = false;
+      final group = widget.clashPanelState.groupByName(_selectedClashGroup);
+      _selectedClashGroup = group?.name;
+    });
+  }
+
+  Future<void> _refreshClashPanel() async {
+    if (_clashLoading) return;
+    setState(() => _clashLoading = true);
+    try {
+      await widget.onRequestClashPanelState?.call();
+    } catch (_) {}
+    if (!mounted) return;
+    setState(() {
+      _clashLoading = false;
+      final group = widget.clashPanelState.groupByName(_selectedClashGroup);
+      _selectedClashGroup = group?.name;
+    });
+  }
+
+  Future<void> _selectClashNode(String group, String node) async {
+    if (_pendingClashNode != null) return;
+    final key = '$group::$node';
+    setState(() => _pendingClashNode = key);
+    try {
+      await widget.onSelectClashNode?.call(group, node);
+    } catch (_) {}
+    if (!mounted) return;
+    setState(() => _pendingClashNode = null);
   }
 
   @override
@@ -144,8 +219,8 @@ class _LiquidControlCenterState extends State<LiquidControlCenter> {
       height: LiquidControlCenter.panelHeight,
       child: Padding(
         padding: const EdgeInsets.all(13),
-        child: _showAudioDevices
-            ? _buildAudioDevicePicker(
+        child: _showClashPanel
+            ? _buildClashPanel(
                 isDark: isDark,
                 fg: fg,
                 subFg: subFg,
@@ -153,7 +228,16 @@ class _LiquidControlCenterState extends State<LiquidControlCenter> {
                 cardBorder: cardBorder,
                 accent: accent,
               )
-            : Column(
+            : _showAudioDevices
+                ? _buildAudioDevicePicker(
+                    isDark: isDark,
+                    fg: fg,
+                    subFg: subFg,
+                    cardBg: cardBg,
+                    cardBorder: cardBorder,
+                    accent: accent,
+                  )
+                : Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   // 2×2 Quick Tiles with shared 2D liquid glass bubble glide
@@ -253,6 +337,7 @@ class _LiquidControlCenterState extends State<LiquidControlCenter> {
                                 cardBorder: cardBorder,
                                 accent: accent,
                                 onSelectMode: widget.onSelectClashMode,
+                                onExpand: _openClashPanel,
                               ),
                             ),
                           ],
@@ -505,6 +590,413 @@ class _LiquidControlCenterState extends State<LiquidControlCenter> {
       ),
     );
   }
+
+  String _formatClashBytes(int bytes) {
+    if (bytes <= 0) return '0 B';
+    const units = <String>['B', 'KB', 'MB', 'GB', 'TB'];
+    var value = bytes.toDouble();
+    var unit = 0;
+    while (value >= 1024 && unit < units.length - 1) {
+      value /= 1024;
+      unit++;
+    }
+    final digits = value >= 100 ? 0 : (value >= 10 ? 1 : 2);
+    return '${value.toStringAsFixed(digits)} ${units[unit]}';
+  }
+
+  String _formatClashDate(int epochSec) {
+    if (epochSec <= 0) return '';
+    final d = DateTime.fromMillisecondsSinceEpoch(epochSec * 1000);
+    String two(int v) => v.toString().padLeft(2, '0');
+    return '${d.year}-${two(d.month)}-${two(d.day)}';
+  }
+
+  Widget _buildClashPanel({
+    required bool isDark,
+    required Color fg,
+    required Color subFg,
+    required Color cardBg,
+    required Color cardBorder,
+    required Color accent,
+  }) {
+    final state = widget.clashPanelState;
+    final groups = state.groups;
+    ClashProxyGroup? group;
+    for (final g in groups) {
+      if (g.name == _selectedClashGroup) {
+        group = g;
+        break;
+      }
+    }
+    group ??= state.groupByName(_selectedClashGroup);
+
+    final header = Row(
+      children: <Widget>[
+        _ClashBackButton(
+          accent: accent,
+          onTap: () => setState(() {
+            _showClashPanel = false;
+            _pendingClashNode = null;
+          }),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            state.clientName.isNotEmpty ? '代理 · ${state.clientName}' : '代理模式',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: fg,
+              fontSize: 12.5,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
+        if (widget.onSelectClashMode != null)
+          _ClashMiniModePills(
+            mode: widget.controlState.clashMode,
+            enabled: widget.onSelectClashMode != null,
+            isDark: isDark,
+            fg: fg,
+            accent: accent,
+            onSelect: widget.onSelectClashMode!,
+          ),
+        const SizedBox(width: 6),
+        _ClashIconButton(
+          icon: Icons.refresh_rounded,
+          fg: subFg,
+          spinning: _clashLoading,
+          onTap: _refreshClashPanel,
+        ),
+      ],
+    );
+
+    Widget body;
+    if (_clashLoading && groups.isEmpty) {
+      body = Center(
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            SizedBox(
+              width: 14,
+              height: 14,
+              child: CircularProgressIndicator(strokeWidth: 1.8, color: accent),
+            ),
+            const SizedBox(width: 8),
+            Text(
+              '正在读取代理节点…',
+              style: TextStyle(color: subFg, fontSize: 12),
+            ),
+          ],
+        ),
+      );
+    } else if (groups.isEmpty) {
+      final title = state.statusMessage.isNotEmpty
+          ? state.statusMessage
+          : (state.connected ? '未读取到代理组' : '未检测到运行中的 Clash 客户端');
+      body = Center(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Icon(
+                state.connected ? Icons.tune_rounded : Icons.shield_outlined,
+                size: 24,
+                color: subFg.withValues(alpha: 0.75),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                title,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: fg,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 3),
+              Text(
+                state.connected
+                    ? '支持 Clash Verge Rev / FlClash'
+                    : '请先启动 Clash Verge Rev 或 FlClash，然后点击刷新',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: subFg, fontSize: 10.5),
+              ),
+            ],
+          ),
+        ),
+      );
+    } else {
+      final g = group!;
+      final selectedGroup = g.effectiveSelected;
+      final expire = _formatClashDate(state.expireSec);
+      final trafficCard = Container(
+        padding: const EdgeInsets.fromLTRB(10, 7, 10, 7),
+        decoration: BoxDecoration(
+          color: cardBg,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: cardBorder, width: 0.75),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: <Widget>[
+                Icon(Icons.data_usage_rounded, size: 14, color: accent),
+                const SizedBox(width: 6),
+                if (state.hasTraffic) ...[
+                  Expanded(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          '剩余流量',
+                          style: TextStyle(
+                            color: subFg,
+                            fontSize: 9.8,
+                            height: 1.05,
+                          ),
+                        ),
+                        Text(
+                          _formatClashBytes(state.remainingBytes),
+                          style: TextStyle(
+                            color: fg,
+                            fontSize: 14.5,
+                            fontWeight: FontWeight.w800,
+                            height: 1.15,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: <Widget>[
+                      Text(
+                        '已用 ${_formatClashBytes(state.usedBytes)} / 共 ${_formatClashBytes(state.totalBytes)}',
+                        style: TextStyle(
+                          color: subFg,
+                          fontSize: 9.8,
+                          height: 1.1,
+                        ),
+                      ),
+                      if (expire.isNotEmpty) ...<Widget>[
+                        const SizedBox(height: 2),
+                        Text(
+                          '到期 $expire',
+                          style: TextStyle(
+                            color: subFg,
+                            fontSize: 9.8,
+                            height: 1.1,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ] else
+                  Expanded(
+                    child: Text(
+                      '流量信息 · 未获取到订阅用量',
+                      style: TextStyle(
+                        color: subFg,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            if (state.hasTraffic) ...<Widget>[
+              const SizedBox(height: 6),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(999),
+                child: SizedBox(
+                  height: 4,
+                  child: Stack(
+                    children: <Widget>[
+                      FractionallySizedBox(
+                        widthFactor: 1.0,
+                        child: ColoredBox(
+                          color: isDark
+                              ? Colors.white.withValues(alpha: 0.12)
+                              : const Color(0xFF0F172A)
+                                  .withValues(alpha: 0.10),
+                        ),
+                      ),
+                      FractionallySizedBox(
+                        widthFactor: (state.remainingBytes / state.totalBytes)
+                            .clamp(0.0, 1.0)
+                            .toDouble(),
+                        child: const DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              colors: <Color>[
+                                Color(0xFF0A84FF),
+                                Color(0xFF22C55E),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+      );
+
+      final groupChips = groups.length > 1
+          ? SizedBox(
+              height: 22,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: groups.length,
+                separatorBuilder: (_, _) => const SizedBox(width: 5),
+                itemBuilder: (context, idx) {
+                  final grp = groups[idx];
+                  final active = grp.name == g.name;
+                  return _ClashGroupChip(
+                    label: grp.name,
+                    active: active,
+                    isDark: isDark,
+                    fg: fg,
+                    subFg: subFg,
+                    accent: accent,
+                    onTap: () =>
+                        setState(() => _selectedClashGroup = grp.name),
+                  );
+                },
+              ),
+            )
+          : null;
+
+      final nodeList = ClipRect(
+        child: LiquidBubbleSurface(
+          controller: _clashNodeBubbleCtrl,
+          isDarkGlass: isDark,
+          preset: LiquidBubblePreset.textRow,
+          clampToSurface: false,
+          child: ListView.builder(
+            padding: const EdgeInsets.fromLTRB(2, 3, 2, 8),
+            itemCount: g.nodes.length,
+            itemBuilder: (context, idx) {
+              final node = g.nodes[idx];
+              final selected = node.name == selectedGroup || node.selected;
+              final pending = _pendingClashNode == '${g.name}::${node.name}';
+              final enabled = state.canSwitchNodes && _pendingClashNode == null;
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 2),
+                child: LiquidBubbleItem(
+                  id: 'clash_node_${g.name}_$idx',
+                  borderRadius: 9.0,
+                  enabled: enabled,
+                  tintColor:
+                      selected ? accent.withValues(alpha: 0.18) : null,
+                  onTap: enabled
+                      ? () {
+                          _selectClashNode(g.name, node.name);
+                        }
+                      : null,
+                  child: Container(
+                    height: 28,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    decoration: BoxDecoration(
+                      color: selected
+                          ? accent.withValues(alpha: isDark ? 0.18 : 0.11)
+                          : Colors.transparent,
+                      borderRadius: BorderRadius.circular(9),
+                    ),
+                    child: Row(
+                      children: <Widget>[
+                        Icon(
+                          selected
+                              ? Icons.check_circle_rounded
+                              : Icons.circle_outlined,
+                          size: 13,
+                          color: selected
+                              ? accent
+                              : subFg.withValues(alpha: 0.5),
+                        ),
+                        const SizedBox(width: 7),
+                        Expanded(
+                          child: Text(
+                            node.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: fg,
+                              fontSize: 11.8,
+                              fontWeight:
+                                  selected ? FontWeight.w600 : FontWeight.w400,
+                            ),
+                          ),
+                        ),
+                        if (pending) ...<Widget>[
+                          const SizedBox(width: 6),
+                          SizedBox(
+                            width: 12,
+                            height: 12,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 1.6,
+                              color: accent,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      );
+
+      body = Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          trafficCard,
+          const SizedBox(height: 6),
+          if (groupChips != null) ...<Widget>[
+            groupChips,
+            const SizedBox(height: 4),
+          ],
+          Expanded(child: nodeList),
+          if (state.connected &&
+              !state.controllerAvailable &&
+              state.statusMessage == 'file')
+            Padding(
+              padding: const EdgeInsets.only(top: 3),
+              child: Text(
+                'FlClash 未开启外部控制 · 选择将写入配置并在下次加载配置后生效',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: subFg.withValues(alpha: 0.85),
+                  fontSize: 9.5,
+                ),
+              ),
+            ),
+        ],
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        header,
+        const SizedBox(height: 6),
+        Expanded(child: body),
+      ],
+    );
+  }
 }
 
 class _AudioPickerIconButton extends StatefulWidget {
@@ -565,6 +1057,7 @@ class _ClashProxyModeTile extends StatefulWidget {
     required this.cardBorder,
     required this.accent,
     required this.onSelectMode,
+    this.onExpand,
   });
 
   final bool connected;
@@ -576,6 +1069,7 @@ class _ClashProxyModeTile extends StatefulWidget {
   final Color cardBorder;
   final Color accent;
   final ValueChanged<String>? onSelectMode;
+  final VoidCallback? onExpand;
 
   @override
   State<_ClashProxyModeTile> createState() => _ClashProxyModeTileState();
@@ -652,7 +1146,10 @@ class _ClashProxyModeTileState extends State<_ClashProxyModeTile> {
 
     return Opacity(
       opacity: enabled ? 1.0 : 0.52,
-      child: Container(
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onExpand,
+        child: Container(
         height: 58,
         padding: const EdgeInsets.fromLTRB(9, 6, 9, 6),
         decoration: BoxDecoration(
@@ -687,6 +1184,14 @@ class _ClashProxyModeTileState extends State<_ClashProxyModeTile> {
                     ),
                   ),
                 ),
+                if (widget.onExpand != null && enabled) ...[
+                  Icon(
+                    Icons.open_in_full_rounded,
+                    size: 10.5,
+                    color: widget.subFg.withValues(alpha: 0.85),
+                  ),
+                  const SizedBox(width: 4),
+                ],
                 Container(
                   width: 6,
                   height: 6,
@@ -755,6 +1260,7 @@ class _ClashProxyModeTileState extends State<_ClashProxyModeTile> {
             ),
           ],
         ),
+      ),
       ),
     );
   }
@@ -868,6 +1374,243 @@ class _QuickTile extends StatelessWidget {
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ClashBackButton extends StatefulWidget {
+  const _ClashBackButton({required this.accent, required this.onTap});
+
+  final Color accent;
+  final VoidCallback onTap;
+
+  @override
+  State<_ClashBackButton> createState() => _ClashBackButtonState();
+}
+
+class _ClashBackButtonState extends State<_ClashBackButton> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 110),
+          padding: const EdgeInsets.fromLTRB(2, 4, 8, 4),
+          decoration: BoxDecoration(
+            color: widget.accent.withValues(alpha: _hovered ? 0.22 : 0.12),
+            borderRadius: BorderRadius.circular(999),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Icon(Icons.chevron_left_rounded, size: 16, color: widget.accent),
+              Text(
+                '返回',
+                style: TextStyle(
+                  color: widget.accent,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ClashIconButton extends StatefulWidget {
+  const _ClashIconButton({
+    required this.icon,
+    required this.fg,
+    required this.onTap,
+    this.spinning = false,
+  });
+
+  final IconData icon;
+  final Color fg;
+  final VoidCallback onTap;
+  final bool spinning;
+
+  @override
+  State<_ClashIconButton> createState() => _ClashIconButtonState();
+}
+
+class _ClashIconButtonState extends State<_ClashIconButton> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 110),
+          width: 22,
+          height: 22,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: widget.fg.withValues(alpha: _hovered ? 0.16 : 0.07),
+            borderRadius: BorderRadius.circular(999),
+          ),
+          child: widget.spinning
+              ? SizedBox(
+                  width: 11,
+                  height: 11,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 1.6,
+                    color: widget.fg,
+                  ),
+                )
+              : Icon(widget.icon, size: 14, color: widget.fg),
+        ),
+      ),
+    );
+  }
+}
+
+class _ClashMiniModePills extends StatelessWidget {
+  const _ClashMiniModePills({
+    required this.mode,
+    required this.enabled,
+    required this.isDark,
+    required this.fg,
+    required this.accent,
+    required this.onSelect,
+  });
+
+  static const List<(String id, String label)> _modes = [
+    ('rule', '规则'),
+    ('global', '全局'),
+    ('direct', '直连'),
+  ];
+
+  final String mode;
+  final bool enabled;
+  final bool isDark;
+  final Color fg;
+  final Color accent;
+  final ValueChanged<String> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    final normalized = mode.toLowerCase();
+    return Container(
+      height: 22,
+      padding: const EdgeInsets.all(1.5),
+      decoration: BoxDecoration(
+        color: (isDark ? Colors.black : const Color(0xFF0F172A))
+            .withValues(alpha: isDark ? 0.24 : 0.075),
+        borderRadius: BorderRadius.circular(7.5),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          for (final item in _modes)
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: enabled ? () => onSelect(item.$1) : null,
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 140),
+                width: 34,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: enabled && normalized == item.$1
+                      ? accent
+                      : Colors.transparent,
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Text(
+                  item.$2,
+                  style: TextStyle(
+                    color: enabled && normalized == item.$1
+                        ? Colors.white
+                        : fg.withValues(alpha: 0.85),
+                    fontSize: 10.2,
+                    fontWeight: enabled && normalized == item.$1
+                        ? FontWeight.w700
+                        : FontWeight.w500,
+                    height: 1.0,
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ClashGroupChip extends StatelessWidget {
+  const _ClashGroupChip({
+    required this.label,
+    required this.active,
+    required this.isDark,
+    required this.fg,
+    required this.subFg,
+    required this.accent,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool active;
+  final bool isDark;
+  final Color fg;
+  final Color subFg;
+  final Color accent;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 140),
+          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: active
+                ? accent.withValues(alpha: isDark ? 0.32 : 0.18)
+                : (isDark
+                    ? Colors.white.withValues(alpha: 0.06)
+                    : const Color(0xFF0F172A).withValues(alpha: 0.05)),
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(
+              color: active
+                  ? accent.withValues(alpha: 0.55)
+                  : (isDark
+                      ? Colors.white.withValues(alpha: 0.10)
+                      : const Color(0xFF0F172A).withValues(alpha: 0.08)),
+              width: 0.7,
+            ),
+          ),
+          child: Text(
+            label,
+            maxLines: 1,
+            style: TextStyle(
+              color: active ? fg : subFg,
+              fontSize: 10.6,
+              fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+              height: 1.1,
+            ),
+          ),
         ),
       ),
     );

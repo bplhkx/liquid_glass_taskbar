@@ -279,10 +279,7 @@ class _LiquidPopupGlassPlateState extends State<LiquidPopupGlassPlate> {
         ..setFloat(21, st.a);
 
       return ImageFiltered(
-        imageFilter: ui.ImageFilter.shader(
-          shader,
-          filterQuality: FilterQuality.low,
-        ),
+        imageFilter: ui.ImageFilter.shader(shader),
         child: backdropContent,
       );
     }

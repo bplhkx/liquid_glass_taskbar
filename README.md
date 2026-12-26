@@ -40,13 +40,20 @@
 - 内置独立液态玻璃设置界面（`lib/settings/liquid_glass_settings_app.dart`）。
 - `installer/` 目录提供基于 C++ 的自解压安装器打包源码（`sfx_bootstrapper.cpp`、`pack_installer.cpp`）与安装界面（`lib/installer/liquid_glass_installer_app.dart`）。
 
+### 5. 桌面体验增强（开始菜单 / 固定项 / Clash 面板）
+- **开始菜单系统头像与用户名**：通过原生 `GetUserNameExW(NameDisplay)`（回退到登录界面显示名 / SAM 账户名）读取真实显示名，并按当前用户 SID 从 `HKLM\...\AccountPicture\Users` 注册表与 `C:\Users\Public\AccountPictures` 读取系统头像；开始菜单底部显示真实头像与完整用户名（如 `HKX BPL`），头像不可用时回退首字母渐变徽标。
+- **任务栏固定与开始菜单固定相互独立**：任务栏右键菜单与开始菜单右键菜单分别提供「固定/取消固定到任务栏」「固定/取消固定到开始菜单」，开始菜单固定项保存在独立的 `start_pinned_apps.json`（旧版任务栏固定项首次启动时自动迁移为开始菜单固定项）；右键菜单还支持「打开」「打开文件位置」「固定/取消固定到任务栏」「从开始菜单取消固定」等操作，应用列表、搜索结果与最近应用同样支持右键。
+- **修复固定快捷方式快捷角标**：固定图标改用 `IShellItemImageFactory(SIIGBF_ICONONLY)` / `ExtractIconEx` 直接取源图标，不再对 `.lnk` 走 `SHGetFileInfoW`，任务栏固定项与开始菜单固定项均不再出现小箭头角标。
+- **开始菜单自由拖动排序与 Android 式 APP 文件夹**：已固定项支持按住拖动重排（带插入位置指示线与 2D 果冻拖拽浮层）；把应用拖到另一个应用上即可合并为文件夹，拖入文件夹即加入其中；点击文件夹以缩放+淡入动画展开子面板，支持「返回 / 重命名 / 解散」、右键「移出文件夹」，仅剩 1 个应用时自动解散并回到网格；布局持久化到 `start_pinned_apps.json` 的 `{type:'app'}` / `{type:'folder', apps:[...]}` 结构。
+- **Clash「代理模式」全屏子面板**：在控制中心点击「代理模式」卡片，代理面板铺满整个控制中心，左上角提供「返回」按钮；面板内可查看订阅流量（剩余流量 / 已用 / 总量 / 到期时间与进度条）、切换代理分组并点击切换节点，亦可在标题栏快捷切换规则 / 全局 / 直连。优先通过 Clash 外部控制器 REST（`GET/PUT /proxies`，支持 FlClash / Clash Verge Rev 等）实时切换；当 FlClash 未开启外部控制器时，自动回退读取其 `config.yaml` 节点组与 `database.sqlite` 订阅读量，并将所选节点写回 `profiles.selected_map`（提示「下次加载配置后生效」）。
+
 ---
 
 ## 环境要求
 
 - **操作系统**：Windows 10 / 11（`x64`）
 - **开发环境**（从源码构建）：
-  - Flutter SDK（Dart SDK `^3.14.0`，见 [pubspec.yaml](pubspec.yaml)）
+  - Flutter SDK（Dart SDK `^3.13.0`，见 [pubspec.yaml](pubspec.yaml)）
   - Visual Studio（含「使用 C++ 的桌面开发」工作负载）
 
 ---
@@ -100,4 +107,5 @@ assets/                                 图片与图标资源
 ## 仓库说明
 
 - 编译产物（`/build/`、`/dist/`）与本地开发缓存已在 [.gitignore](.gitignore) 中忽略。
-- 控制中心代理模式切换仅通过全局快捷键触发 Clash Verge Rev（默认自动读取其 `verge.yaml` 快捷键配置，亦可在设置页自定义录制），不依赖外部控制 HTTP 接口或明文密钥。
+- 控制中心代理模式切换支持全局快捷键触发 Clash Verge Rev，同时提供代理模式子面板：开启外部控制器（`external-controller` + `secret`）时通过本地 REST 接口实时读取节点、流量并切换节点；未开启时对 FlClash 回退读取本地配置与数据库（仅本机回环访问，不联网）。
+- 本地固定布局与配置存放于 `%LOCALAPPDATA%\LiquidGlassTaskbar`：`pinned_apps.json`（任务栏固定）、`start_pinned_apps.json`（开始菜单固定与文件夹布局）、`config.json`。

@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:flutter/services.dart';
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 import 'package:material_ui/material_ui.dart';
@@ -5,6 +8,38 @@ import 'package:material_ui/material_ui.dart';
 import '../models/taskbar_models.dart';
 import 'liquid_bubble_lens.dart';
 import 'liquid_popup_surface.dart';
+
+/// One row in the Start Menu in-panel context menu.
+class _StartMenuAction {
+  const _StartMenuAction({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+    this.destructive = false,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+  final bool destructive;
+}
+
+class _StartContextMenuState {
+  const _StartContextMenuState({
+    required this.position,
+    required this.actions,
+  });
+
+  final Offset position;
+  final List<_StartMenuAction> actions;
+}
+
+class _RenameFolderState {
+  const _RenameFolderState({required this.folderId, required this.controller});
+
+  final String folderId;
+  final TextEditingController controller;
+}
 
 const List<String> _kAlphabetBuckets = [
   '#',
@@ -113,6 +148,11 @@ class LiquidStartMenu extends StatefulWidget {
     this.startMenuAtlasRows = 24,
     this.onLaunchApp,
     this.onPinStartApp,
+    this.onUnpinStartApp,
+    this.onPinToTaskbar,
+    this.onUnpinFromTaskbar,
+    this.onOpenAppLocation,
+    this.onUpdatePinnedLayout,
     this.onRefreshApps,
     this.isLoading = false,
     this.glassSettings,
@@ -151,6 +191,11 @@ class LiquidStartMenu extends StatefulWidget {
   final ValueChanged<StartMenuAppItem>? onLaunchApp;
   final void Function(String exePath, String name) onPinApp;
   final ValueChanged<StartMenuAppItem>? onPinStartApp;
+  final ValueChanged<StartMenuAppItem>? onUnpinStartApp;
+  final ValueChanged<StartMenuAppItem>? onPinToTaskbar;
+  final ValueChanged<StartMenuAppItem>? onUnpinFromTaskbar;
+  final ValueChanged<StartMenuAppItem>? onOpenAppLocation;
+  final ValueChanged<List<StartPinnedEntry>>? onUpdatePinnedLayout;
   final VoidCallback? onRefreshApps;
   final ValueChanged<String> onPowerAction;
   final VoidCallback onDismiss;
@@ -184,6 +229,47 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
   String _query = '';
   int _selectedSearchIndex = 0;
   String? _confirmingPower;
+
+  // Pinned layout editing (independent Start Menu pins + folders).
+  List<StartPinnedEntry>? _localLayout;
+  String? _openFolderId;
+  final GlobalKey _panelRootKey = GlobalKey();
+  final GlobalKey _pinnedStackKey = GlobalKey();
+
+  // Drag-to-reorder / folder-creation state.
+  int? _dragIndex;
+  String? _dragKey;
+  Offset? _dragLocal;
+  double _dragCellW = 0.0;
+  double _dragCellH = 0.0;
+  String? _hoverMergeKey;
+  int? _insertIndex;
+  String? _poppingKey;
+  Timer? _popTimer;
+
+  _StartContextMenuState? _contextMenu;
+  _RenameFolderState? _renameFolder;
+
+  @override
+  void didUpdateWidget(covariant LiquidStartMenu oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final nextLayout = widget.data.pinnedLayout;
+    if (nextLayout != null &&
+        !identical(nextLayout, oldWidget.data.pinnedLayout)) {
+      _localLayout = nextLayout;
+    } else if (nextLayout == null) {
+      _localLayout = null;
+    }
+    if (_openFolderId != null) {
+      final layout = _localLayout ?? nextLayout ?? const <StartPinnedEntry>[];
+      final stillExists = layout.any(
+        (e) => e is StartPinnedFolder && e.folderId == _openFolderId,
+      );
+      if (!stillExists) {
+        _openFolderId = null;
+      }
+    }
+  }
 
   @override
   void initState() {
@@ -219,6 +305,8 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
     _letterBubbleCtrl.dispose();
     _searchBubbleCtrl.dispose();
     _powerBubbleCtrl.dispose();
+    _popTimer?.cancel();
+    _renameFolder?.controller.dispose();
     super.dispose();
   }
 
@@ -345,6 +433,531 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
     }
   }
 
+  // ---------------------------------------------------------------------------
+  // Independent Start Menu pinned layout: ordering, folders, context menus.
+  // ---------------------------------------------------------------------------
+  List<StartPinnedEntry> get _layout =>
+      _localLayout ??
+      widget.data.pinnedLayout ??
+      const <StartPinnedEntry>[];
+
+  bool get _hasNativeLayout => widget.data.pinnedLayout != null;
+
+  bool get _canEditLayout =>
+      widget.data.pinnedLayout != null && widget.onUpdatePinnedLayout != null;
+
+  void _commitLayout(List<StartPinnedEntry> next) {
+    if (widget.data.pinnedLayout == null) return;
+    // Drop any hovered bubble before tiles are removed/reordered so a
+    // disposing LiquidBubbleItem never notifies while the tree is locked.
+    _pinnedBubbleCtrl.clearHover();
+    setState(() {
+      _localLayout = next;
+      _contextMenu = null;
+    });
+    widget.onUpdatePinnedLayout?.call(next);
+  }
+
+  void _closeFolder() {
+    if (_openFolderId == null) return;
+    _pinnedBubbleCtrl.clearHover();
+    setState(() => _openFolderId = null);
+  }
+
+  void _markPopping(String key) {
+    _popTimer?.cancel();
+    setState(() => _poppingKey = key);
+    _popTimer = Timer(const Duration(milliseconds: 260), () {
+      if (!mounted) return;
+      setState(() {
+        if (_poppingKey == key) _poppingKey = null;
+      });
+    });
+  }
+
+  bool _sameStartApp(StartMenuAppItem a, StartMenuAppItem b) {
+    if (a.effectiveId.isNotEmpty && a.effectiveId == b.effectiveId) {
+      return true;
+    }
+    final aa = a.aumid.toLowerCase();
+    final ba = b.aumid.toLowerCase();
+    if (aa.isNotEmpty && ba.isNotEmpty && aa == ba) return true;
+    final at = a.targetPath.toLowerCase();
+    final bt = b.targetPath.toLowerCase();
+    if (at.isNotEmpty && bt.isNotEmpty && at == bt) return true;
+    final as = a.shortcutPath.toLowerCase();
+    final bs = b.shortcutPath.toLowerCase();
+    if (as.isNotEmpty && bs.isNotEmpty && as == bs) return true;
+    return false;
+  }
+
+  bool _isStartPinnedApp(StartMenuAppItem app) {
+    for (final entry in _layout) {
+      if (entry is StartPinnedApp && _sameStartApp(entry.app, app)) {
+        return true;
+      }
+      if (entry is StartPinnedFolder) {
+        for (final child in entry.apps) {
+          if (_sameStartApp(child, app)) return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  bool _isTaskbarPinnedApp(StartMenuAppItem app) {
+    final target = app.targetPath.toLowerCase();
+    final aumid = app.aumid.toLowerCase();
+    final shortcut = app.shortcutPath.toLowerCase();
+    for (final w in widget.pinnedWindows) {
+      if (!w.isPinned) continue;
+      final wAumid = w.aumid.toLowerCase();
+      if (aumid.isNotEmpty && wAumid.isNotEmpty && aumid == wAumid) {
+        return true;
+      }
+      final wExe = w.exePath.toLowerCase();
+      if (wExe.isNotEmpty && (wExe == target || wExe == shortcut)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  void _dismissContextMenu() {
+    if (_contextMenu == null) return;
+    setState(() => _contextMenu = null);
+  }
+
+  void _openContextMenuAt(Offset globalPosition, List<_StartMenuAction> actions) {
+    if (actions.isEmpty) return;
+    final box = _panelRootKey.currentContext?.findRenderObject();
+    Offset local = const Offset(40, 40);
+    Size panelSize = const Size(
+      LiquidStartMenu.panelWidth,
+      LiquidStartMenu.panelHeight,
+    );
+    if (box is RenderBox && box.hasSize) {
+      local = box.globalToLocal(globalPosition);
+      panelSize = box.size;
+    }
+    const menuW = 186.0;
+    final menuH = 10.0 + actions.length * 30.0;
+    final maxLeft = (panelSize.width - menuW - 8.0).clamp(8.0, 9999.0);
+    final maxTop = (panelSize.height - menuH - 8.0).clamp(8.0, 9999.0);
+    final left = local.dx.clamp(8.0, maxLeft);
+    final top = local.dy.clamp(8.0, maxTop);
+    _pinnedBubbleCtrl.clearHover();
+    setState(() {
+      _contextMenu = _StartContextMenuState(
+        position: Offset(left, top),
+        actions: actions,
+      );
+    });
+  }
+
+  List<_StartMenuAction> _appMenuActions(
+    StartMenuAppItem app, {
+    required bool startPinned,
+    bool inFolder = false,
+    StartPinnedFolder? folder,
+  }) {
+    final actions = <_StartMenuAction>[
+      _StartMenuAction(
+        icon: Icons.open_in_new_rounded,
+        label: '打开',
+        onTap: () {
+          _dismissContextMenu();
+          _launchStartApp(app);
+        },
+      ),
+    ];
+    if (inFolder && folder != null) {
+      actions.add(
+        _StartMenuAction(
+          icon: Icons.drive_file_move_outline,
+          label: '移出文件夹',
+          onTap: () {
+            _dismissContextMenu();
+            _removeAppFromFolder(folder, app);
+          },
+        ),
+      );
+    }
+    if (startPinned) {
+      if (widget.onUnpinStartApp != null) {
+        actions.add(
+          _StartMenuAction(
+            icon: Icons.remove_circle_outline_rounded,
+            label: '从开始菜单取消固定',
+            onTap: () {
+              _dismissContextMenu();
+              widget.onUnpinStartApp!(app);
+            },
+          ),
+        );
+      }
+    } else if (widget.onPinStartApp != null && _canPinStartApp(app)) {
+      actions.add(
+        _StartMenuAction(
+          icon: Icons.push_pin_outlined,
+          label: '固定到开始菜单',
+          onTap: () {
+            _dismissContextMenu();
+            _pinStartApp(app);
+          },
+        ),
+      );
+    }
+    if (_isTaskbarPinnedApp(app)) {
+      if (widget.onUnpinFromTaskbar != null) {
+        actions.add(
+          _StartMenuAction(
+            icon: Icons.remove_circle_outline_rounded,
+            label: '从任务栏取消固定',
+            onTap: () {
+              _dismissContextMenu();
+              widget.onUnpinFromTaskbar!(app);
+            },
+          ),
+        );
+      }
+    } else if (widget.onPinToTaskbar != null) {
+      actions.add(
+        _StartMenuAction(
+          icon: Icons.push_pin_rounded,
+          label: '固定到任务栏',
+          onTap: () {
+            _dismissContextMenu();
+            widget.onPinToTaskbar!(app);
+          },
+        ),
+      );
+    }
+    if (widget.onOpenAppLocation != null &&
+        (app.targetPath.isNotEmpty || app.shortcutPath.isNotEmpty)) {
+      actions.add(
+        _StartMenuAction(
+          icon: Icons.folder_open_rounded,
+          label: '打开文件位置',
+          onTap: () {
+            _dismissContextMenu();
+            widget.onOpenAppLocation!(app);
+          },
+        ),
+      );
+    }
+    return actions;
+  }
+
+  List<_StartMenuAction> _folderMenuActions(StartPinnedFolder folder) {
+    return <_StartMenuAction>[
+      _StartMenuAction(
+        icon: Icons.folder_open_rounded,
+        label: '打开文件夹',
+        onTap: () {
+          _dismissContextMenu();
+          _pinnedBubbleCtrl.clearHover();
+          setState(() => _openFolderId = folder.folderId);
+        },
+      ),
+      _StartMenuAction(
+        icon: Icons.drive_file_rename_outline_rounded,
+        label: '重命名',
+        onTap: () {
+          _dismissContextMenu();
+          _startRenameFolder(folder);
+        },
+      ),
+      _StartMenuAction(
+        icon: Icons.folder_delete_outlined,
+        label: '解散文件夹',
+        destructive: true,
+        onTap: () {
+          _dismissContextMenu();
+          _dissolveFolder(folder);
+        },
+      ),
+    ];
+  }
+
+  List<StartPinnedEntry> _replaceFolderAt(
+    List<StartPinnedEntry> layout,
+    int index,
+    List<StartMenuAppItem> remaining, {
+    bool forceFlatten = false,
+  }) {
+    final next = <StartPinnedEntry>[];
+    for (var i = 0; i < layout.length; i++) {
+      if (i != index) {
+        next.add(layout[i]);
+        continue;
+      }
+      final folder = layout[index] as StartPinnedFolder;
+      if (forceFlatten || remaining.length <= 1) {
+        for (final app in remaining) {
+          next.add(StartPinnedApp(app: app));
+        }
+      } else {
+        next.add(folder.copyWith(apps: remaining));
+      }
+    }
+    return next;
+  }
+
+  void _removeAppFromFolder(StartPinnedFolder folder, StartMenuAppItem app) {
+    final layout = List<StartPinnedEntry>.from(_layout);
+    final index = layout.indexWhere(
+      (e) => e is StartPinnedFolder && e.folderId == folder.folderId,
+    );
+    if (index < 0) return;
+    final latest = layout[index] as StartPinnedFolder;
+    final remaining = latest.apps
+        .where((a) => !_sameStartApp(a, app))
+        .toList(growable: false);
+    _commitLayout(_replaceFolderAt(layout, index, remaining));
+  }
+
+  void _dissolveFolder(StartPinnedFolder folder) {
+    final layout = List<StartPinnedEntry>.from(_layout);
+    final index = layout.indexWhere(
+      (e) => e is StartPinnedFolder && e.folderId == folder.folderId,
+    );
+    if (index < 0) return;
+    final latest = layout[index] as StartPinnedFolder;
+    _pinnedBubbleCtrl.clearHover();
+    setState(() {
+      if (_openFolderId == folder.folderId) _openFolderId = null;
+    });
+    _commitLayout(
+      _replaceFolderAt(layout, index, latest.apps, forceFlatten: true),
+    );
+  }
+
+  void _startRenameFolder(StartPinnedFolder folder) {
+    final old = _renameFolder;
+    if (old != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        old.controller.dispose();
+      });
+    }
+    setState(() {
+      _renameFolder = _RenameFolderState(
+        folderId: folder.folderId,
+        controller: TextEditingController(text: folder.name)
+          ..selection = TextSelection(
+            baseOffset: 0,
+            extentOffset: folder.name.length,
+          ),
+      );
+    });
+  }
+
+  void _cancelRenameFolder() {
+    final old = _renameFolder;
+    if (old == null) return;
+    setState(() => _renameFolder = null);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      old.controller.dispose();
+    });
+  }
+
+  void _confirmRenameFolder() {
+    final ren = _renameFolder;
+    if (ren == null) return;
+    var newName = ren.controller.text.trim();
+    if (newName.length > 24) newName = newName.substring(0, 24);
+    final layout = _layout;
+    final next = <StartPinnedEntry>[
+      for (final entry in layout)
+        if (entry is StartPinnedFolder && entry.folderId == ren.folderId)
+          entry.copyWith(name: newName.isEmpty ? entry.name : newName)
+        else
+          entry,
+    ];
+    setState(() => _renameFolder = null);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      ren.controller.dispose();
+    });
+    _commitLayout(next);
+  }
+
+  // Drag-to-reorder / drag-onto-app (create folder) / drag-onto-folder (add).
+  void _handleTilePanStart(
+    int index,
+    DragStartDetails details,
+    Size cell,
+  ) {
+    if (!_canEditLayout || _openFolderId != null) return;
+    final layout = _layout;
+    if (index < 0 || index >= layout.length) return;
+    final stackBox = _pinnedStackKey.currentContext?.findRenderObject();
+    Offset? local;
+    if (stackBox is RenderBox && stackBox.hasSize) {
+      local = stackBox.globalToLocal(details.globalPosition);
+    }
+    _pinnedBubbleCtrl.clearHover();
+    setState(() {
+      _dragIndex = index;
+      _dragKey = layout[index].key;
+      _dragLocal = local;
+      _dragCellW = cell.width;
+      _dragCellH = cell.height;
+      _insertIndex = index;
+      _hoverMergeKey = null;
+    });
+    _updateDragTargets(details.globalPosition);
+  }
+
+  void _handleTilePanUpdate(DragUpdateDetails details) {
+    if (_dragIndex == null) return;
+    final pointer = details.globalPosition;
+    final stackBox = _pinnedStackKey.currentContext?.findRenderObject();
+    Offset? local;
+    if (stackBox is RenderBox && stackBox.hasSize) {
+      local = stackBox.globalToLocal(pointer);
+    }
+    _updateDragTargets(pointer);
+    setState(() {
+      _dragLocal = local;
+    });
+  }
+
+  void _updateDragTargets(Offset pointer) {
+    final stackBox = _pinnedStackKey.currentContext?.findRenderObject();
+    if (stackBox is! RenderBox || !stackBox.hasSize) return;
+    final local = stackBox.globalToLocal(pointer);
+    final layout = _layout;
+    if (layout.isEmpty || _dragIndex == null) return;
+
+    const padH = 18.0;
+    const padTop = 6.0;
+    const crossSpacing = 8.0;
+    const mainSpacing = 6.0;
+    final usableW = stackBox.size.width - padH * 2.0;
+    if (usableW <= 10) return;
+    final cellW = (usableW - crossSpacing * 4.0) / 5.0;
+    final cellH = cellW / 1.04;
+    final strideX = cellW + crossSpacing;
+    final strideY = cellH + mainSpacing;
+    final gx = local.dx - padH;
+    final gy = local.dy - padTop + _pinnedScrollCtrl.offset;
+    final col = (gx / strideX).floor().clamp(0, 4);
+    final row = (gy / strideY).floor().clamp(0, 999);
+    final cellIndex = row * 5 + col;
+    final dxInCell = gx - col * strideX;
+    final dyInCell = gy - row * strideY;
+
+    String? mergeKey;
+    int? insertion;
+    if (cellIndex < layout.length) {
+      final withinX = dxInCell >= cellW * 0.20 && dxInCell <= cellW * 0.80;
+      final withinY = dyInCell >= cellH * 0.16 && dyInCell <= cellH * 0.84;
+      final hovered = layout[cellIndex];
+      if (cellIndex != _dragIndex && withinX && withinY) {
+        final dragging = layout[_dragIndex!];
+        if (dragging is StartPinnedApp && hovered is StartPinnedApp) {
+          mergeKey = hovered.key;
+        } else if (dragging is StartPinnedApp &&
+            hovered is StartPinnedFolder) {
+          mergeKey = hovered.key;
+        }
+      }
+      if (mergeKey == null) {
+        final before = dxInCell < cellW * 0.5;
+        insertion = cellIndex + (before ? 0 : 1);
+      }
+    } else {
+      insertion = layout.length;
+    }
+    if (insertion != null) {
+      if (insertion > _dragIndex!) insertion -= 1;
+      insertion = insertion.clamp(0, layout.length - 1);
+    }
+    _hoverMergeKey = mergeKey;
+    _insertIndex = insertion;
+  }
+
+  void _handleTilePanEnd(DragEndDetails details) {
+    final dragIndex = _dragIndex;
+    if (dragIndex == null) return;
+    final layout = _layout;
+    final dragging = dragIndex < layout.length ? layout[dragIndex] : null;
+    final mergeKey = _hoverMergeKey;
+    final insertIndex = _insertIndex;
+    setState(() {
+      _dragIndex = null;
+      _dragKey = null;
+      _dragLocal = null;
+      _hoverMergeKey = null;
+      _insertIndex = null;
+    });
+    if (dragging == null) return;
+
+    if (mergeKey != null && mergeKey != dragging.key) {
+      final targetIndex = layout.indexWhere((e) => e.key == mergeKey);
+      if (targetIndex >= 0) {
+        final target = layout[targetIndex];
+        List<StartPinnedEntry>? next;
+        String? popKey;
+        if (target is StartPinnedApp && dragging is StartPinnedApp) {
+          final folder = StartPinnedFolder(
+            folderId: 'folder-${DateTime.now().microsecondsSinceEpoch}',
+            name: '文件夹',
+            apps: <StartMenuAppItem>[target.app, dragging.app],
+          );
+          next = <StartPinnedEntry>[];
+          for (var i = 0; i < layout.length; i++) {
+            if (i == dragIndex) continue;
+            next.add(i == targetIndex ? folder : layout[i]);
+          }
+          popKey = folder.folderId;
+        } else if (target is StartPinnedFolder &&
+            dragging is StartPinnedApp) {
+          final exists =
+              target.apps.any((a) => _sameStartApp(a, dragging.app));
+          if (!exists) {
+            final updated = target.copyWith(
+              apps: <StartMenuAppItem>[...target.apps, dragging.app],
+            );
+            next = <StartPinnedEntry>[];
+            for (var i = 0; i < layout.length; i++) {
+              if (i == dragIndex) continue;
+              next.add(i == targetIndex ? updated : layout[i]);
+            }
+            popKey = updated.folderId;
+          }
+        }
+        if (next != null) {
+          _commitLayout(next);
+          if (popKey != null) _markPopping(popKey);
+          return;
+        }
+      }
+    }
+
+    if (insertIndex != null) {
+      final target = insertIndex.clamp(0, layout.length - 1);
+      if (target != dragIndex) {
+        final next = List<StartPinnedEntry>.from(layout);
+        final item = next.removeAt(dragIndex);
+        next.insert(target.clamp(0, next.length), item);
+        _commitLayout(next);
+        _markPopping(item.key);
+      }
+    }
+  }
+
+  void _handleTilePanCancel() {
+    if (_dragIndex == null) return;
+    setState(() {
+      _dragIndex = null;
+      _dragKey = null;
+      _dragLocal = null;
+      _hoverMergeKey = null;
+      _insertIndex = null;
+    });
+  }
+
   void _ensureSearchItemVisible(int index) {
     if (!_searchScrollCtrl.hasClients) return;
     final targetTop = index * _searchRowExtent;
@@ -379,8 +992,14 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
     final key = event.logicalKey;
 
     if (key == LogicalKeyboardKey.escape) {
-      if (_searchCtrl.text.isNotEmpty || _query.isNotEmpty) {
+      if (_contextMenu != null) {
+        _dismissContextMenu();
+      } else if (_renameFolder != null) {
+        _cancelRenameFolder();
+      } else if (_searchCtrl.text.isNotEmpty || _query.isNotEmpty) {
         _clearSearch();
+      } else if (_openFolderId != null && !_showAllApps) {
+        _closeFolder();
       } else if (_showLetterJumpGrid) {
         setState(() => _showLetterJumpGrid = false);
       } else {
@@ -948,6 +1567,10 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
     final pinnedItems = widget.pinnedWindows
         .where((w) => w.isPinned && (w.exePath.isNotEmpty || w.aumid.isNotEmpty))
         .toList(growable: false);
+    final usingLayout = _hasNativeLayout;
+    final layoutEntries = _layout;
+    final hasPinnedItems =
+        usingLayout ? layoutEntries.isNotEmpty : pinnedItems.isNotEmpty;
     final filtered = _filteredApps;
     final recentApps = _recentInstalledApps;
     final searching = _query.trim().isNotEmpty;
@@ -964,7 +1587,11 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
     final panelBody = SizedBox(
       width: LiquidStartMenu.panelWidth,
       height: LiquidStartMenu.panelHeight,
-      child: Padding(
+      child: Stack(
+        key: _panelRootKey,
+        children: [
+          Positioned.fill(
+            child: Padding(
         padding: const EdgeInsets.fromLTRB(0, 16, 0, 12),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1051,7 +1678,7 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
                         ? '搜索结果 (${filtered.length})'
                         : (_showAllApps
                             ? '全部应用 ($_visibleAllAppsCount)'
-                            : (pinnedItems.isNotEmpty ? '已固定' : '常用应用')),
+                            : (hasPinnedItems ? '已固定' : '常用应用')),
                     style: TextStyle(
                       color: fg,
                       fontSize: 13,
@@ -1066,6 +1693,8 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
                         onTap: () => setState(() {
                           _showAllApps = !_showAllApps;
                           _showLetterJumpGrid = false;
+                          _openFolderId = null;
+                          _contextMenu = null;
                         }),
                         child: Container(
                           padding: const EdgeInsets.symmetric(
@@ -1146,6 +1775,8 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
                           children: [
                             Expanded(
                               child: _buildPinnedGrid(
+                                layout: layoutEntries,
+                                usingLayout: usingLayout,
                                 pinnedItems: pinnedItems,
                                 fallbackApps: widget.data.apps,
                                 showLoading: showLoading,
@@ -1197,29 +1828,9 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
               padding: const EdgeInsets.symmetric(horizontal: 18),
               child: Row(
                 children: [
-                  Container(
-                    width: 28,
-                    height: 28,
-                    alignment: Alignment.center,
-                    decoration: const BoxDecoration(
-                      shape: BoxShape.circle,
-                      gradient: LinearGradient(
-                        colors: [
-                          Color(0xFF38BDF8),
-                          Color(0xFF6366F1),
-                        ],
-                      ),
-                    ),
-                    child: Text(
-                      widget.data.userName.isNotEmpty
-                          ? widget.data.userName.characters.first.toUpperCase()
-                          : 'U',
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
+                  _StartUserAvatar(
+                    avatarPath: widget.data.userAvatarPath,
+                    userName: widget.data.userName,
                   ),
                   const SizedBox(width: 9),
                   Expanded(
@@ -1325,6 +1936,25 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
           ],
         ),
       ),
+          ),
+          if (_contextMenu != null)
+            _buildContextMenuOverlay(
+              isDark: isDark,
+              fg: fg,
+              subFg: subFg,
+              surfaceBorder: surfaceBorder,
+            ),
+          if (_renameFolder != null)
+            _buildRenameOverlay(
+              isDark: isDark,
+              fg: fg,
+              subFg: subFg,
+              surfaceBg: surfaceBg,
+              surfaceBorder: surfaceBorder,
+              accent: accent,
+            ),
+        ],
+      ),
     );
 
     return KeyboardListener(
@@ -1333,8 +1963,14 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
         if (event is KeyDownEvent &&
             event.logicalKey == LogicalKeyboardKey.escape &&
             !_isComposing) {
-          if (_showLetterJumpGrid) {
+          if (_contextMenu != null) {
+            _dismissContextMenu();
+          } else if (_renameFolder != null) {
+            _cancelRenameFolder();
+          } else if (_showLetterJumpGrid) {
             setState(() => _showLetterJumpGrid = false);
+          } else if (_openFolderId != null && !_showAllApps) {
+            _closeFolder();
           } else {
             widget.onDismiss();
           }
@@ -1363,6 +1999,8 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
   }
 
   Widget _buildPinnedGrid({
+    required List<StartPinnedEntry> layout,
+    required bool usingLayout,
     required List<AppWindowItem> pinnedItems,
     required List<StartMenuAppItem> fallbackApps,
     required bool showLoading,
@@ -1371,6 +2009,89 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
     required Color subFg,
     required Color accent,
   }) {
+    if (usingLayout) {
+      if (layout.isEmpty) {
+        if (showLoading) return _buildLoadingView(subFg, accent);
+        return Center(
+          child: Text(
+            '暂无固定应用',
+            style: TextStyle(
+              color: fg.withValues(alpha: 0.55),
+              fontSize: 12.5,
+            ),
+          ),
+        );
+      }
+      StartPinnedFolder? openFolder;
+      if (_openFolderId != null) {
+        for (final entry in layout) {
+          if (entry is StartPinnedFolder &&
+              entry.folderId == _openFolderId) {
+            openFolder = entry;
+            break;
+          }
+        }
+      }
+      return ClipRect(
+        child: LiquidBubbleSurface(
+          controller: _pinnedBubbleCtrl,
+          isDarkGlass: isDark,
+          preset: LiquidBubblePreset.appTile,
+          clampToSurface: false,
+          child: AnimatedSwitcher(
+            duration: const Duration(milliseconds: 230),
+            reverseDuration: const Duration(milliseconds: 170),
+            switchInCurve: Curves.easeOutCubic,
+            switchOutCurve: Curves.easeInCubic,
+            layoutBuilder: (currentChild, previousChildren) => Stack(
+              fit: StackFit.expand,
+              children: <Widget>[
+                ...previousChildren,
+                ?currentChild,
+              ],
+            ),
+            transitionBuilder: (child, animation) {
+              final curved = CurvedAnimation(
+                parent: animation,
+                curve: Curves.easeOutBack,
+                reverseCurve: Curves.easeInCubic,
+              );
+              return FadeTransition(
+                opacity: animation,
+                child: ScaleTransition(
+                  scale: Tween<double>(begin: 0.88, end: 1.0).animate(curved),
+                  child: child,
+                ),
+              );
+            },
+            child: openFolder != null
+                ? KeyedSubtree(
+                    key: ValueKey<String>(
+                      'start_folder_panel_${openFolder.folderId}',
+                    ),
+                    child: _buildFolderPanel(
+                      folder: openFolder,
+                      isDark: isDark,
+                      fg: fg,
+                      subFg: subFg,
+                      accent: accent,
+                    ),
+                  )
+                : KeyedSubtree(
+                    key: const ValueKey<String>('start_pinned_grid'),
+                    child: _buildPinnedLayoutGrid(
+                      layout: layout,
+                      isDark: isDark,
+                      fg: fg,
+                      subFg: subFg,
+                      accent: accent,
+                    ),
+                  ),
+          ),
+        ),
+      );
+    }
+
     final usePinned = pinnedItems.isNotEmpty;
     final visibleFallback = usePinned
         ? const <StartMenuAppItem>[]
@@ -1437,6 +2158,490 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
     );
   }
 
+  Widget _buildPinnedLayoutGrid({
+    required List<StartPinnedEntry> layout,
+    required bool isDark,
+    required Color fg,
+    required Color subFg,
+    required Color accent,
+  }) {
+    const padH = 18.0;
+    const padTop = 6.0;
+    const crossSpacing = 8.0;
+    const mainSpacing = 6.0;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final usableW = constraints.maxWidth - padH * 2.0;
+        final cellW = (usableW - crossSpacing * 4.0) / 5.0;
+        final cellH = cellW / 1.04;
+        final dragIndex = _dragIndex;
+        return Stack(
+          key: _pinnedStackKey,
+          clipBehavior: Clip.none,
+          children: <Widget>[
+            Positioned.fill(
+              child: GridView.builder(
+                controller: _pinnedScrollCtrl,
+                padding: const EdgeInsets.fromLTRB(padH, padTop, padH, 14),
+                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: 5,
+                  mainAxisSpacing: mainSpacing,
+                  crossAxisSpacing: crossSpacing,
+                  childAspectRatio: 1.04,
+                ),
+                itemCount: layout.length,
+                itemBuilder: (context, idx) {
+                  return _buildLayoutTile(
+                    entry: layout[idx],
+                    index: idx,
+                    cell: Size(cellW, cellH),
+                    isDark: isDark,
+                    fg: fg,
+                    subFg: subFg,
+                    accent: accent,
+                  );
+                },
+              ),
+            ),
+            if (dragIndex != null &&
+                _hoverMergeKey == null &&
+                _insertIndex != null)
+              _buildInsertionIndicator(_insertIndex!, cellW, cellH, accent),
+            if (dragIndex != null &&
+                dragIndex < layout.length &&
+                _dragLocal != null &&
+                _dragCellW > 0 &&
+                _dragCellH > 0)
+              Positioned(
+                left: _dragLocal!.dx - cellW * 0.5,
+                top: _dragLocal!.dy - cellH * 0.5,
+                width: cellW,
+                height: cellH,
+                child: IgnorePointer(
+                  child: Transform.scale(
+                    scale: 1.08,
+                    child: Opacity(
+                      opacity: 0.95,
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: isDark
+                              ? Colors.white.withValues(alpha: 0.08)
+                              : Colors.white.withValues(alpha: 0.55),
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color: accent.withValues(alpha: 0.55),
+                            width: 1.1,
+                          ),
+                        ),
+                        child: _buildTileVisual(
+                          layout[dragIndex],
+                          isDark: isDark,
+                          fg: fg,
+                          subFg: subFg,
+                          accent: accent,
+                          interactive: false,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildInsertionIndicator(
+    int index,
+    double cellW,
+    double cellH,
+    Color accent,
+  ) {
+    const padH = 18.0;
+    const padTop = 6.0;
+    const crossSpacing = 8.0;
+    const mainSpacing = 6.0;
+    final row = index ~/ 5;
+    final col = index % 5;
+    final scroll =
+        _pinnedScrollCtrl.hasClients ? _pinnedScrollCtrl.offset : 0.0;
+    final left = padH + col * (cellW + crossSpacing);
+    final top = padTop + row * (cellH + mainSpacing) - scroll;
+    return Positioned(
+      left: left,
+      top: top,
+      width: cellW,
+      height: cellH,
+      child: IgnorePointer(
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: accent.withValues(alpha: 0.09),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: accent.withValues(alpha: 0.55),
+              width: 1.2,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildLayoutTile({
+    required StartPinnedEntry entry,
+    required int index,
+    required Size cell,
+    required bool isDark,
+    required Color fg,
+    required Color subFg,
+    required Color accent,
+  }) {
+    final visual = _buildTileVisual(
+      entry,
+      isDark: isDark,
+      fg: fg,
+      subFg: subFg,
+      accent: accent,
+      interactive: true,
+      index: index,
+    );
+    if (!_canEditLayout) return visual;
+    return GestureDetector(
+      onPanStart: (d) => _handleTilePanStart(index, d, cell),
+      onPanUpdate: _handleTilePanUpdate,
+      onPanEnd: _handleTilePanEnd,
+      onPanCancel: _handleTilePanCancel,
+      child: visual,
+    );
+  }
+
+  Widget _buildTileVisual(
+    StartPinnedEntry entry, {
+    required bool isDark,
+    required Color fg,
+    required Color subFg,
+    required Color accent,
+    required bool interactive,
+    int index = 0,
+  }) {
+    final isDragging = interactive && _dragKey == entry.key;
+    final isMergeHover = interactive && _hoverMergeKey == entry.key;
+    final isPopping = interactive && _poppingKey == entry.key;
+    if (entry is StartPinnedApp) {
+      final app = entry.app;
+      return _LayoutAppTile(
+        id: 'lpin_${app.effectiveId}_$index',
+        app: app,
+        icon: _buildStartAppIcon(app, 30, fg),
+        fg: fg,
+        dimmed: isDragging,
+        highlighted: isMergeHover,
+        popping: isPopping,
+        onTap: interactive ? () => _launchStartApp(app) : null,
+        onSecondaryTapUp: interactive
+            ? (d) => _openContextMenuAt(
+                  d.globalPosition,
+                  _appMenuActions(app, startPinned: true),
+                )
+            : null,
+      );
+    }
+    if (entry is StartPinnedFolder) {
+      final previewIcons = <Widget>[
+        for (final child in entry.apps.take(4))
+          _buildStartAppIcon(child, 14, fg),
+      ];
+      return _LayoutFolderTile(
+        id: 'lfolder_${entry.folderId}_$index',
+        folder: entry,
+        previewIcons: previewIcons,
+        fg: fg,
+        dimmed: isDragging,
+        highlighted: isMergeHover,
+        popping: isPopping,
+        onTap: interactive
+            ? () {
+                _pinnedBubbleCtrl.clearHover();
+                setState(() {
+                  _contextMenu = null;
+                  _openFolderId = entry.folderId;
+                });
+              }
+            : null,
+        onSecondaryTapUp: interactive
+            ? (d) => _openContextMenuAt(
+                  d.globalPosition,
+                  _folderMenuActions(entry),
+                )
+            : null,
+      );
+    }
+    return const SizedBox.shrink();
+  }
+
+  Widget _buildFolderPanel({
+    required StartPinnedFolder folder,
+    required bool isDark,
+    required Color fg,
+    required Color subFg,
+    required Color accent,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(18, 2, 18, 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              _FolderHeaderButton(
+                icon: Icons.arrow_back_rounded,
+                label: '返回',
+                fg: accent,
+                onTap: _closeFolder,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  folder.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: fg,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              _FolderHeaderButton(
+                icon: Icons.drive_file_rename_outline_rounded,
+                label: '重命名',
+                fg: subFg,
+                onTap: () => _startRenameFolder(folder),
+              ),
+              const SizedBox(width: 6),
+              _FolderHeaderButton(
+                icon: Icons.folder_delete_outlined,
+                label: '解散',
+                fg: subFg,
+                onTap: () => _dissolveFolder(folder),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Expanded(
+            child: GridView.builder(
+              padding: const EdgeInsets.fromLTRB(6, 8, 6, 14),
+              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: 4,
+                mainAxisSpacing: 4,
+                crossAxisSpacing: 6,
+                childAspectRatio: 0.92,
+              ),
+              itemCount: folder.apps.length,
+              itemBuilder: (context, idx) {
+                final app = folder.apps[idx];
+                return _LayoutAppTile(
+                  id: 'folder_app_${app.effectiveId}_$idx',
+                  app: app,
+                  icon: _buildStartAppIcon(app, 36, fg),
+                  fg: fg,
+                  dimmed: false,
+                  highlighted: false,
+                  popping: false,
+                  onTap: () => _launchStartApp(app),
+                  onSecondaryTapUp: (d) => _openContextMenuAt(
+                    d.globalPosition,
+                    _appMenuActions(
+                      app,
+                      startPinned: true,
+                      inFolder: true,
+                      folder: folder,
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildContextMenuOverlay({
+    required bool isDark,
+    required Color fg,
+    required Color subFg,
+    required Color surfaceBorder,
+  }) {
+    final menu = _contextMenu!;
+    final bg = isDark
+        ? const Color(0xFF1B1F2A).withValues(alpha: 0.95)
+        : Colors.white.withValues(alpha: 0.95);
+    return Positioned.fill(
+      child: Stack(
+        children: <Widget>[
+          Positioned.fill(
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: _dismissContextMenu,
+              onSecondaryTap: _dismissContextMenu,
+            ),
+          ),
+          Positioned(
+            left: menu.position.dx,
+            top: menu.position.dy,
+            width: 186,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: bg,
+                borderRadius: BorderRadius.circular(13),
+                border: Border.all(color: surfaceBorder, width: 0.8),
+                boxShadow: <BoxShadow>[
+                  BoxShadow(
+                    color: Colors.black.withValues(
+                      alpha: isDark ? 0.42 : 0.16,
+                    ),
+                    blurRadius: 22,
+                    offset: const Offset(0, 8),
+                  ),
+                ],
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  vertical: 5,
+                  horizontal: 5,
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    for (final action in menu.actions)
+                      _StartContextMenuRow(
+                        action: action,
+                        fg: fg,
+                        subFg: subFg,
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildRenameOverlay({
+    required bool isDark,
+    required Color fg,
+    required Color subFg,
+    required Color surfaceBg,
+    required Color surfaceBorder,
+    required Color accent,
+  }) {
+    final ren = _renameFolder!;
+    return Positioned.fill(
+      child: Stack(
+        children: <Widget>[
+          Positioned.fill(
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: _cancelRenameFolder,
+              child: ColoredBox(
+                color: Colors.black.withValues(alpha: 0.16),
+              ),
+            ),
+          ),
+          Center(
+            child: Container(
+              width: 286,
+              padding: const EdgeInsets.fromLTRB(16, 14, 14, 12),
+              decoration: BoxDecoration(
+                color: isDark
+                    ? const Color(0xFF1B1F2A).withValues(alpha: 0.97)
+                    : Colors.white.withValues(alpha: 0.97),
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: surfaceBorder, width: 0.8),
+                boxShadow: <BoxShadow>[
+                  BoxShadow(
+                    color: Colors.black.withValues(
+                      alpha: isDark ? 0.45 : 0.18,
+                    ),
+                    blurRadius: 26,
+                    offset: const Offset(0, 10),
+                  ),
+                ],
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Text(
+                    '重命名文件夹',
+                    style: TextStyle(
+                      color: fg,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Container(
+                    height: 36,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    alignment: Alignment.centerLeft,
+                    decoration: BoxDecoration(
+                      color: surfaceBg,
+                      borderRadius: BorderRadius.circular(9),
+                      border: Border.all(color: surfaceBorder, width: 0.8),
+                    ),
+                    child: TextField(
+                      controller: ren.controller,
+                      autofocus: true,
+                      maxLength: 24,
+                      style: TextStyle(
+                        color: fg,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w500,
+                      ),
+                      cursorColor: accent,
+                      decoration: InputDecoration(
+                        hintText: '文件夹名称',
+                        hintStyle: TextStyle(color: subFg, fontSize: 12.5),
+                        border: InputBorder.none,
+                        isDense: true,
+                        counterText: '',
+                        contentPadding: EdgeInsets.zero,
+                      ),
+                      onSubmitted: (_) => _confirmRenameFolder(),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: <Widget>[
+                      _RenameDialogButton(
+                        label: '取消',
+                        fg: subFg,
+                        onTap: _cancelRenameFolder,
+                      ),
+                      const SizedBox(width: 8),
+                      _RenameDialogButton(
+                        label: '确定',
+                        fg: Colors.white,
+                        background: accent,
+                        onTap: _confirmRenameFolder,
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildRecentInstalledSection({
     required List<StartMenuAppItem> items,
     required bool isDark,
@@ -1459,6 +2664,13 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
               subFg: subFg,
               icon: _buildStartAppIcon(pair[0], 26, fg),
               onTap: () => _launchStartApp(pair[0]),
+              onSecondaryTapUp: (d) => _openContextMenuAt(
+                d.globalPosition,
+                _appMenuActions(
+                  pair[0],
+                  startPinned: _isStartPinnedApp(pair[0]),
+                ),
+              ),
             ),
           ),
           const SizedBox(width: 8),
@@ -1473,6 +2685,13 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
                     subFg: subFg,
                     icon: _buildStartAppIcon(pair[1], 26, fg),
                     onTap: () => _launchStartApp(pair[1]),
+                    onSecondaryTapUp: (d) => _openContextMenuAt(
+                      d.globalPosition,
+                      _appMenuActions(
+                        pair[1],
+                        startPinned: _isStartPinnedApp(pair[1]),
+                      ),
+                    ),
                   )
                 : const SizedBox.shrink(),
           ),
@@ -1616,6 +2835,13 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
                       canPin: canPin,
                       onTap: () => _launchStartApp(app),
                       onPin: canPin ? () => _pinStartApp(app) : null,
+                      onSecondaryTapUp: (d) => _openContextMenuAt(
+                        d.globalPosition,
+                        _appMenuActions(
+                          app,
+                          startPinned: _isStartPinnedApp(app),
+                        ),
+                      ),
                     ),
                   );
               }
@@ -1768,6 +2994,13 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
                   canPin: canPin,
                   onTap: () => _launchStartApp(app),
                   onPin: canPin ? () => _pinStartApp(app) : null,
+                  onSecondaryTapUp: (d) => _openContextMenuAt(
+                    d.globalPosition,
+                    _appMenuActions(
+                      app,
+                      startPinned: _isStartPinnedApp(app),
+                    ),
+                  ),
                 ),
               );
             },
@@ -2065,6 +3298,7 @@ class _RecentAppTile extends StatelessWidget {
     required this.subFg,
     required this.icon,
     required this.onTap,
+    this.onSecondaryTapUp,
   });
 
   final String id;
@@ -2075,6 +3309,7 @@ class _RecentAppTile extends StatelessWidget {
   final Color subFg;
   final Widget icon;
   final VoidCallback onTap;
+  final GestureTapUpCallback? onSecondaryTapUp;
 
   @override
   Widget build(BuildContext context) {
@@ -2083,6 +3318,7 @@ class _RecentAppTile extends StatelessWidget {
       id: id,
       borderRadius: 12.0,
       onTap: onTap,
+      onSecondaryTapUp: onSecondaryTapUp,
       child: Container(
         height: 44,
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
@@ -2146,6 +3382,7 @@ class _StartListRow extends StatefulWidget {
     required this.onTap,
     this.height = 38,
     this.onPin,
+    this.onSecondaryTapUp,
   });
 
   final String id;
@@ -2158,6 +3395,7 @@ class _StartListRow extends StatefulWidget {
   final bool canPin;
   final VoidCallback onTap;
   final VoidCallback? onPin;
+  final GestureTapUpCallback? onSecondaryTapUp;
 
   @override
   State<_StartListRow> createState() => _StartListRowState();
@@ -2175,6 +3413,7 @@ class _StartListRowState extends State<_StartListRow> {
           widget.highlighted ? widget.accent.withValues(alpha: 0.18) : null,
       onHoverChanged: (v) => setState(() => _hovered = v),
       onTap: widget.onTap,
+      onSecondaryTapUp: widget.onSecondaryTapUp,
       child: SizedBox(
         height: widget.height,
         child: Padding(
@@ -2293,6 +3532,459 @@ class _StartFooterIconState extends State<_StartFooterIcon> {
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _StartUserAvatar extends StatelessWidget {
+  const _StartUserAvatar({
+    required this.avatarPath,
+    required this.userName,
+  });
+
+  final String avatarPath;
+  final String userName;
+
+  @override
+  Widget build(BuildContext context) {
+    final initial = userName.isNotEmpty
+        ? userName.characters.first.toUpperCase()
+        : 'U';
+    final fallback = Text(
+      initial,
+      style: const TextStyle(
+        color: Colors.white,
+        fontSize: 12.5,
+        fontWeight: FontWeight.w700,
+      ),
+    );
+    final hasAvatar = avatarPath.trim().isNotEmpty;
+    return Container(
+      width: 28,
+      height: 28,
+      clipBehavior: Clip.antiAlias,
+      alignment: Alignment.center,
+      decoration: const BoxDecoration(
+        shape: BoxShape.circle,
+        gradient: LinearGradient(
+          colors: [Color(0xFF38BDF8), Color(0xFF6366F1)],
+        ),
+      ),
+      foregroundDecoration: BoxDecoration(
+        shape: BoxShape.circle,
+        border: Border.all(
+          color: Colors.white.withValues(alpha: 0.34),
+          width: 1.0,
+        ),
+      ),
+      child: hasAvatar
+          ? Image.file(
+              File(avatarPath),
+              width: 28,
+              height: 28,
+              fit: BoxFit.cover,
+              gaplessPlayback: true,
+              errorBuilder: (_, _, _) => fallback,
+            )
+          : fallback,
+    );
+  }
+}
+
+class _LayoutAppTile extends StatefulWidget {
+  const _LayoutAppTile({
+    required this.id,
+    required this.app,
+    required this.icon,
+    required this.fg,
+    required this.dimmed,
+    required this.highlighted,
+    required this.popping,
+    this.onTap,
+    this.onSecondaryTapUp,
+  });
+
+  final String id;
+  final StartMenuAppItem app;
+  final Widget icon;
+  final Color fg;
+  final bool dimmed;
+  final bool highlighted;
+  final bool popping;
+  final VoidCallback? onTap;
+  final GestureTapUpCallback? onSecondaryTapUp;
+
+  @override
+  State<_LayoutAppTile> createState() => _LayoutAppTileState();
+}
+
+class _LayoutAppTileState extends State<_LayoutAppTile> {
+  static const Color _accent = Color(0xFF0A84FF);
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    Widget body = Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: <Widget>[
+          AnimatedScale(
+            scale: _hovered ? 1.08 : 1.0,
+            duration: const Duration(milliseconds: 160),
+            curve: Curves.easeOutCubic,
+            child: widget.icon,
+          ),
+          const SizedBox(height: 6),
+          Text(
+            widget.app.name,
+            maxLines: 2,
+            textAlign: TextAlign.center,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: widget.fg,
+              fontSize: 10.8,
+              fontWeight: FontWeight.w500,
+              height: 1.16,
+            ),
+          ),
+        ],
+      ),
+    );
+    body = AnimatedScale(
+      scale: widget.highlighted ? 1.07 : (widget.popping ? 1.1 : 1.0),
+      duration: const Duration(milliseconds: 170),
+      curve: Curves.easeOutBack,
+      child: AnimatedOpacity(
+        opacity: widget.dimmed ? 0.28 : 1.0,
+        duration: const Duration(milliseconds: 110),
+        child: body,
+      ),
+    );
+    return LiquidBubbleItem(
+      id: widget.id,
+      borderRadius: 14.0,
+      enabled: widget.onTap != null,
+      expansion: const EdgeInsets.symmetric(horizontal: 2.0, vertical: 1.0),
+      tintColor: widget.highlighted ? _accent.withValues(alpha: 0.2) : null,
+      onHoverChanged: (v) {
+        if (mounted) setState(() => _hovered = v);
+      },
+      onTap: widget.onTap,
+      onSecondaryTapUp: widget.onSecondaryTapUp,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: widget.highlighted
+                ? _accent.withValues(alpha: 0.78)
+                : Colors.transparent,
+            width: 1.3,
+          ),
+        ),
+        child: body,
+      ),
+    );
+  }
+}
+
+class _LayoutFolderTile extends StatefulWidget {
+  const _LayoutFolderTile({
+    required this.id,
+    required this.folder,
+    required this.previewIcons,
+    required this.fg,
+    required this.dimmed,
+    required this.highlighted,
+    required this.popping,
+    this.onTap,
+    this.onSecondaryTapUp,
+  });
+
+  final String id;
+  final StartPinnedFolder folder;
+  final List<Widget> previewIcons;
+  final Color fg;
+  final bool dimmed;
+  final bool highlighted;
+  final bool popping;
+  final VoidCallback? onTap;
+  final GestureTapUpCallback? onSecondaryTapUp;
+
+  @override
+  State<_LayoutFolderTile> createState() => _LayoutFolderTileState();
+}
+
+class _LayoutFolderTileState extends State<_LayoutFolderTile> {
+  static const Color _accent = Color(0xFF0A84FF);
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final preview = Container(
+      width: 38,
+      height: 38,
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+        color: widget.highlighted
+            ? _accent.withValues(alpha: 0.24)
+            : widget.fg.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(11),
+        border: Border.all(
+          color: widget.highlighted
+              ? _accent.withValues(alpha: 0.8)
+              : widget.fg.withValues(alpha: 0.14),
+          width: widget.highlighted ? 1.3 : 0.8,
+        ),
+      ),
+      child: Wrap(
+        spacing: 2,
+        runSpacing: 2,
+        children: widget.previewIcons,
+      ),
+    );
+    Widget body = Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: <Widget>[
+          AnimatedScale(
+            scale: _hovered ? 1.08 : 1.0,
+            duration: const Duration(milliseconds: 160),
+            curve: Curves.easeOutCubic,
+            child: preview,
+          ),
+          const SizedBox(height: 6),
+          Text(
+            widget.folder.name,
+            maxLines: 1,
+            textAlign: TextAlign.center,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: widget.fg,
+              fontSize: 10.8,
+              fontWeight: FontWeight.w600,
+              height: 1.16,
+            ),
+          ),
+        ],
+      ),
+    );
+    body = AnimatedScale(
+      scale: widget.highlighted ? 1.07 : (widget.popping ? 1.12 : 1.0),
+      duration: const Duration(milliseconds: 170),
+      curve: Curves.easeOutBack,
+      child: AnimatedOpacity(
+        opacity: widget.dimmed ? 0.28 : 1.0,
+        duration: const Duration(milliseconds: 110),
+        child: body,
+      ),
+    );
+    return LiquidBubbleItem(
+      id: widget.id,
+      borderRadius: 14.0,
+      enabled: widget.onTap != null,
+      expansion: const EdgeInsets.symmetric(horizontal: 2.0, vertical: 1.0),
+      tintColor: widget.highlighted ? _accent.withValues(alpha: 0.2) : null,
+      onHoverChanged: (v) {
+        if (mounted) setState(() => _hovered = v);
+      },
+      onTap: widget.onTap,
+      onSecondaryTapUp: widget.onSecondaryTapUp,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: widget.highlighted
+                ? _accent.withValues(alpha: 0.78)
+                : Colors.transparent,
+            width: 1.3,
+          ),
+        ),
+        child: body,
+      ),
+    );
+  }
+}
+
+class _FolderHeaderButton extends StatefulWidget {
+  const _FolderHeaderButton({
+    required this.icon,
+    required this.label,
+    required this.fg,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final Color fg;
+  final VoidCallback onTap;
+
+  @override
+  State<_FolderHeaderButton> createState() => _FolderHeaderButtonState();
+}
+
+class _FolderHeaderButtonState extends State<_FolderHeaderButton> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 120),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+          decoration: BoxDecoration(
+            color: _hovered
+                ? widget.fg.withValues(alpha: 0.14)
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(9),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Icon(widget.icon, size: 14, color: widget.fg),
+              const SizedBox(width: 3),
+              Text(
+                widget.label,
+                style: TextStyle(
+                  color: widget.fg,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _StartContextMenuRow extends StatefulWidget {
+  const _StartContextMenuRow({
+    required this.action,
+    required this.fg,
+    required this.subFg,
+  });
+
+  final _StartMenuAction action;
+  final Color fg;
+  final Color subFg;
+
+  @override
+  State<_StartContextMenuRow> createState() => _StartContextMenuRowState();
+}
+
+class _StartContextMenuRowState extends State<_StartContextMenuRow> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final destructive = widget.action.destructive;
+    final iconColor = destructive
+        ? (_hovered ? const Color(0xFFFF453A) : widget.subFg)
+        : widget.fg;
+    final textColor = destructive && _hovered
+        ? const Color(0xFFFF453A)
+        : widget.fg;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.action.onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 100),
+          height: 30,
+          padding: const EdgeInsets.symmetric(horizontal: 9),
+          decoration: BoxDecoration(
+            color: _hovered
+                ? (destructive
+                    ? const Color(0xFFFF453A).withValues(alpha: 0.14)
+                    : widget.fg.withValues(alpha: 0.10))
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Row(
+            children: <Widget>[
+              Icon(widget.action.icon, size: 14, color: iconColor),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  widget.action.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: textColor,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _RenameDialogButton extends StatefulWidget {
+  const _RenameDialogButton({
+    required this.label,
+    required this.fg,
+    required this.onTap,
+    this.background,
+  });
+
+  final String label;
+  final Color fg;
+  final VoidCallback onTap;
+  final Color? background;
+
+  @override
+  State<_RenameDialogButton> createState() => _RenameDialogButtonState();
+}
+
+class _RenameDialogButtonState extends State<_RenameDialogButton> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final bg = widget.background;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 110),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+          decoration: BoxDecoration(
+            color: bg != null
+                ? bg.withValues(alpha: _hovered ? 0.88 : 1.0)
+                : widget.fg.withValues(alpha: _hovered ? 0.14 : 0.06),
+            borderRadius: BorderRadius.circular(9),
+          ),
+          child: Text(
+            widget.label,
+            style: TextStyle(
+              color: widget.fg,
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
         ),
       ),
     );

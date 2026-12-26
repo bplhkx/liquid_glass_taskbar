@@ -1,6 +1,9 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#ifndef SECURITY_WIN32
+#define SECURITY_WIN32
+#endif
 #include <winsock2.h>
 #include <ws2ipdef.h>
 #include <iphlpapi.h>
@@ -17,11 +20,14 @@
 #include <propvarutil.h>
 #include <reason.h>
 #include <roapi.h>
+#include <security.h>
+#include <sddl.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shlwapi.h>
 #include <shobjidl.h>
 #include <tlhelp32.h>
+#include <winhttp.h>
 #include <wincodec.h>
 #include <windows.applicationmodel.h>
 #include <windows.devices.radios.h>
@@ -40,6 +46,7 @@
 #include <cstdio>
 #include <cstring>
 #include <cwctype>
+#include <iterator>
 #include <mutex>
 #include <thread>
 #include <unordered_map>
@@ -504,6 +511,124 @@ bool ExtractShellItemIconPrgba(IShellItem* item,
       std::vector<uint8_t> pixels;
       const bool ok =
           RasterizeIconOffThread(wic, sfi.hIcon, icon_size, &pixels);
+      DestroyIcon(sfi.hIcon);
+      if (ok && HasVisibleIconPixels(pixels)) {
+        *out_pixels = std::move(pixels);
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+bool EndsWithLnk(const std::wstring& path) {
+  return path.size() >= 4 &&
+         ToLowerW(path.substr(path.size() - 4)) == L".lnk";
+}
+
+// Resolves a .lnk to its best icon source file (custom icon location if set,
+// otherwise the shortcut target). Falls back to |path| when resolution fails.
+std::wstring ResolveShortcutIconSourcePath(const std::wstring& lnk_path) {
+  if (!EndsWithLnk(lnk_path)) return lnk_path;
+  IShellLinkW* link = nullptr;
+  std::wstring resolved;
+  if (SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
+                                 IID_IShellLinkW,
+                                 reinterpret_cast<void**>(&link))) &&
+      link) {
+    IPersistFile* pf = nullptr;
+    if (SUCCEEDED(link->QueryInterface(IID_IPersistFile,
+                                       reinterpret_cast<void**>(&pf))) &&
+        pf) {
+      if (SUCCEEDED(pf->Load(lnk_path.c_str(), STGM_READ))) {
+        wchar_t icon_buf[MAX_PATH * 2] = {};
+        int icon_index = 0;
+        if (SUCCEEDED(link->GetIconLocation(icon_buf, ARRAYSIZE(icon_buf),
+                                            &icon_index)) &&
+            icon_buf[0] != L'\0') {
+          wchar_t expanded[MAX_PATH * 4] = {};
+          const DWORD n = ExpandEnvironmentStringsW(icon_buf, expanded,
+                                                    ARRAYSIZE(expanded));
+          const std::wstring icon_src =
+              (n > 0 && n < ARRAYSIZE(expanded)) ? std::wstring(expanded)
+                                                 : std::wstring(icon_buf);
+          if (GetFileAttributesW(icon_src.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            resolved = icon_src;
+          }
+        }
+        if (resolved.empty()) {
+          wchar_t target_buf[MAX_PATH * 2] = {};
+          if (SUCCEEDED(link->GetPath(target_buf, ARRAYSIZE(target_buf), nullptr,
+                                      SLGP_RAWPATH)) &&
+              target_buf[0] != L'\0') {
+            wchar_t expanded[MAX_PATH * 4] = {};
+            const DWORD n = ExpandEnvironmentStringsW(target_buf, expanded,
+                                                      ARRAYSIZE(expanded));
+            resolved = (n > 0 && n < ARRAYSIZE(expanded))
+                           ? std::wstring(expanded)
+                           : std::wstring(target_buf);
+          }
+        }
+      }
+      pf->Release();
+    }
+    link->Release();
+  }
+  if (resolved.empty() ||
+      GetFileAttributesW(resolved.c_str()) == INVALID_FILE_ATTRIBUTES) {
+    return lnk_path;
+  }
+  return resolved;
+}
+
+bool ExtractIconFileNoOverlayPrgba(const std::wstring& path,
+                                   int icon_size,
+                                   IWICImagingFactory* wic,
+                                   std::vector<uint8_t>* out_pixels) {
+  if (path.empty() || !wic || !out_pixels || icon_size <= 0) return false;
+  if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+    return false;
+  }
+  out_pixels->clear();
+
+  // 1) IShellItemImageFactory with SIIGBF_ICONONLY: the only shell API that
+  // guarantees overlay-free icons and never paints the shortcut arrow badge.
+  Microsoft::WRL::ComPtr<IShellItem> shell_item;
+  if (SUCCEEDED(SHCreateItemFromParsingName(
+          path.c_str(), nullptr, IID_PPV_ARGS(&shell_item))) &&
+      shell_item) {
+    std::vector<uint8_t> pixels;
+    if (ExtractShellItemIconPrgba(shell_item.Get(), icon_size, wic, L"", L"",
+                                  &pixels) &&
+        HasVisibleIconPixels(pixels)) {
+      *out_pixels = std::move(pixels);
+      return true;
+    }
+  }
+
+  // 2) ExtractIconExW resolves .exe/.dll/.ico resources directly (and follows
+  // .lnk targets to the target icon without overlays).
+  HICON large_icon = nullptr;
+  if (ExtractIconExW(path.c_str(), 0, &large_icon, nullptr, 1) > 0 &&
+      large_icon) {
+    std::vector<uint8_t> pixels;
+    const bool ok = RasterizeIconOffThread(wic, large_icon, icon_size, &pixels);
+    DestroyIcon(large_icon);
+    if (ok && HasVisibleIconPixels(pixels)) {
+      *out_pixels = std::move(pixels);
+      return true;
+    }
+  }
+
+  // 3) Last resort: SHGetFileInfoW only for real files (never .lnk files, so
+  // the link-arrow overlay can never sneak into a pinned icon).
+  if (!EndsWithLnk(path)) {
+    SHFILEINFOW sfi{};
+    if (SHGetFileInfoW(path.c_str(), 0, &sfi, sizeof(sfi),
+                       SHGFI_ICON | SHGFI_LARGEICON) &&
+        sfi.hIcon) {
+      std::vector<uint8_t> pixels;
+      const bool ok = RasterizeIconOffThread(wic, sfi.hIcon, icon_size, &pixels);
       DestroyIcon(sfi.hIcon);
       if (ok && HasVisibleIconPixels(pixels)) {
         *out_pixels = std::move(pixels);
@@ -2119,12 +2244,50 @@ struct FlClashPrefs {
   std::string global_hotkey;
   std::string direct_hotkey;
   std::string cycle_hotkey;
+  std::string external_controller;
+  std::string secret;
+  int64_t current_profile_id = 0;
 
   bool has_any_mode_hotkey() const {
     return !rule_hotkey.empty() || !global_hotkey.empty() ||
            !direct_hotkey.empty() || !cycle_hotkey.empty();
   }
 };
+
+// Reads an integer JSON value without double rounding (FlClash profile ids
+// are 64-bit snowflake ids that exceed IEEE-754 double precision).
+int64_t ExtractRawJsonInt64(const std::string& raw, const char* key) {
+  if (!key) return 0;
+  const std::string needle = std::string("\"") + key + "\"";
+  size_t pos = raw.find(needle);
+  if (pos == std::string::npos) return 0;
+  pos += needle.size();
+  // FlClash escapes the nested config JSON as a string, so skip \": and "\":
+  for (int guard = 0; guard < 8 && pos < raw.size(); ++guard) {
+    const char ch = raw[pos];
+    if (ch == '\\' || ch == '"' || ch == ':' || std::isspace(
+                                               static_cast<unsigned char>(ch))) {
+      ++pos;
+      continue;
+    }
+    break;
+  }
+  bool negative = false;
+  if (pos < raw.size() && raw[pos] == '-') {
+    negative = true;
+    ++pos;
+  }
+  int64_t value = 0;
+  bool any = false;
+  while (pos < raw.size() &&
+         std::isdigit(static_cast<unsigned char>(raw[pos]))) {
+    any = true;
+    value = value * 10 + (raw[pos] - '0');
+    ++pos;
+  }
+  if (!any) return 0;
+  return negative ? -value : value;
+}
 
 std::string NormalizeProxyMode(std::string m) {
   m = TrimAscii(std::move(m));
@@ -2167,7 +2330,16 @@ bool ReadFlClashPrefs(const std::wstring& exe_dir, FlClashPrefs* out) {
         if (patch->GetString("mode", &mode_raw)) {
           out->mode = NormalizeProxyMode(mode_raw);
         }
+        std::string controller;
+        if (patch->GetString("external-controller", &controller)) {
+          out->external_controller = TrimAscii(std::move(controller));
+        }
+        std::string secret;
+        if (patch->GetString("secret", &secret)) {
+          out->secret = TrimAscii(std::move(secret));
+        }
       }
+      out->current_profile_id = ExtractRawJsonInt64(raw, "currentProfileId");
       if (const lg_json::Value* actions = cfg.Find("hotKeyActions");
           actions && actions->IsArray()) {
         for (const lg_json::Value& item : actions->AsArray()) {
@@ -2644,6 +2816,955 @@ ClashVergeHotkeyInfo QueryClashVergeHotkeyInfo() {
   return info;
 }
 
+// ---------------------------------------------------------------------------
+// Clash linked proxy panel: external controller REST API (WinHTTP) +
+// FlClash runtime YAML / SQLite profile store fallback.
+// ---------------------------------------------------------------------------
+namespace {
+
+std::wstring GetFlClashDataDir() {
+  PWSTR appdata = nullptr;
+  if (FAILED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr,
+                                  &appdata)) ||
+      !appdata) {
+    return {};
+  }
+  std::wstring dir = std::wstring(appdata) + L"\\com.follow\\clash";
+  CoTaskMemFree(appdata);
+  return dir;
+}
+
+int HexDigitValue(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  return -1;
+}
+
+void AppendUtf8CodePoint(std::string* out, uint32_t cp) {
+  if (!out) return;
+  if (cp <= 0x7Fu) {
+    out->push_back(static_cast<char>(cp));
+  } else if (cp <= 0x7FFu) {
+    out->push_back(static_cast<char>(0xC0u | (cp >> 6)));
+    out->push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+  } else if (cp <= 0xFFFFu) {
+    out->push_back(static_cast<char>(0xE0u | (cp >> 12)));
+    out->push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+    out->push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+  } else if (cp <= 0x10FFFFu) {
+    out->push_back(static_cast<char>(0xF0u | (cp >> 18)));
+    out->push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
+    out->push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+    out->push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+  }
+}
+
+// Decodes a YAML double-quoted scalar body, including \UXXXXXXXX emoji escapes
+// that FlClash/mihomo emits for proxy names.
+std::string UnescapeYamlDoubleQuoted(const std::string& s) {
+  std::string out;
+  out.reserve(s.size());
+  for (size_t i = 0; i < s.size(); ++i) {
+    const char c = s[i];
+    if (c != '\\' || i + 1 >= s.size()) {
+      out.push_back(c);
+      continue;
+    }
+    const char esc = s[++i];
+    switch (esc) {
+      case 'n':
+        out.push_back('\n');
+        break;
+      case 'r':
+        out.push_back('\r');
+        break;
+      case 't':
+        out.push_back('\t');
+        break;
+      case '"':
+        out.push_back('"');
+        break;
+      case '\\':
+        out.push_back('\\');
+        break;
+      case '/':
+        out.push_back('/');
+        break;
+      case '0':
+        out.push_back('\0');
+        break;
+      case 'x':
+      case 'u':
+      case 'U': {
+        const size_t digits = (esc == 'x') ? 2u : ((esc == 'u') ? 4u : 8u);
+        if (i + digits < s.size()) {
+          uint32_t cp = 0;
+          bool ok = true;
+          for (size_t k = 1; k <= digits; ++k) {
+            const int hv = HexDigitValue(s[i + k]);
+            if (hv < 0) {
+              ok = false;
+              break;
+            }
+            cp = (cp << 4) | static_cast<uint32_t>(hv);
+          }
+          if (ok) {
+            AppendUtf8CodePoint(&out, cp);
+            i += digits;
+            break;
+          }
+        }
+        out.push_back(esc);
+        break;
+      }
+      default:
+        out.push_back(esc);
+        break;
+    }
+  }
+  return out;
+}
+
+std::string ParseYamlScalarText(const std::string& raw) {
+  std::string v = TrimAscii(raw);
+  if (v.empty()) return {};
+  if (v.front() == '"') {
+    size_t end = v.size();
+    for (size_t i = 1; i < v.size(); ++i) {
+      if (v[i] == '\\') {
+        ++i;
+        continue;
+      }
+      if (v[i] == '"') {
+        end = i;
+        break;
+      }
+    }
+    return UnescapeYamlDoubleQuoted(v.substr(1, end > 0 ? end - 1 : 0));
+  }
+  if (v.front() == '\'') {
+    size_t end = v.size();
+    for (size_t i = 1; i < v.size(); ++i) {
+      if (v[i] == '\'') {
+        if (i + 1 < v.size() && v[i + 1] == '\'') {
+          ++i;
+          continue;
+        }
+        end = i;
+        break;
+      }
+    }
+    const std::string inner =
+        v.substr(1, end > 0 ? end - 1 : 0);
+    std::string out;
+    out.reserve(inner.size());
+    for (size_t i = 0; i < inner.size(); ++i) {
+      if (inner[i] == '\'' && i + 1 < inner.size() && inner[i + 1] == '\'') {
+        out.push_back('\'');
+        ++i;
+      } else {
+        out.push_back(inner[i]);
+      }
+    }
+    return out;
+  }
+  const size_t comment = v.find(" #");
+  if (comment != std::string::npos) {
+    v = TrimAscii(v.substr(0, comment));
+  }
+  const size_t tab_comment = v.find("\t#");
+  if (tab_comment != std::string::npos) {
+    v = TrimAscii(v.substr(0, tab_comment));
+  }
+  return v;
+}
+
+std::vector<std::string> ParseYamlFlowStringList(const std::string& inner) {
+  std::vector<std::string> out;
+  size_t i = 0;
+  while (i < inner.size()) {
+    while (i < inner.size() &&
+           (inner[i] == ',' ||
+            std::isspace(static_cast<unsigned char>(inner[i])))) {
+      ++i;
+    }
+    if (i >= inner.size()) break;
+    if (inner[i] == '"' || inner[i] == '\'') {
+      const char quote = inner[i];
+      size_t j = i + 1;
+      while (j < inner.size()) {
+        if (quote == '"' && inner[j] == '\\' && j + 1 < inner.size()) {
+          j += 2;
+          continue;
+        }
+        if (inner[j] == quote) {
+          if (quote == '\'' && j + 1 < inner.size() &&
+              inner[j + 1] == '\'') {
+            j += 2;
+            continue;
+          }
+          break;
+        }
+        ++j;
+      }
+      const std::string item =
+          ParseYamlScalarText(inner.substr(i, j - i + 1));
+      if (!item.empty()) out.push_back(item);
+      i = (j < inner.size()) ? j + 1 : inner.size();
+    } else {
+      size_t j = inner.find(',', i);
+      if (j == std::string::npos) j = inner.size();
+      const std::string item =
+          ParseYamlScalarText(inner.substr(i, j - i));
+      if (!item.empty()) out.push_back(item);
+      i = j + 1;
+    }
+  }
+  return out;
+}
+
+bool ReadYamlTopLevelScalar(const std::wstring& path,
+                            const char* key,
+                            std::string* out) {
+  if (path.empty() || !key || !out) return false;
+  out->clear();
+  std::string content;
+  if (!ReadTextFileWithShareRetry(path, 8 * 1024 * 1024, &content)) {
+    return false;
+  }
+  const size_t klen = std::strlen(key);
+  size_t pos = 0;
+  while (pos < content.size()) {
+    const size_t eol = content.find('\n', pos);
+    std::string line = (eol == std::string::npos)
+                           ? content.substr(pos)
+                           : content.substr(pos, eol - pos);
+    pos = (eol == std::string::npos) ? content.size() : (eol + 1);
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    if (line.size() <= klen || line.compare(0, klen, key) != 0) continue;
+    if (line[klen] != ':') continue;
+    const std::string value = ParseYamlScalarText(line.substr(klen + 1));
+    if (!value.empty()) {
+      *out = value;
+      return true;
+    }
+  }
+  return false;
+}
+
+struct YamlProxyGroup {
+  std::string name;
+  std::string type;
+  std::vector<std::string> proxies;
+};
+
+bool ParseFlClashConfigGroups(const std::wstring& yaml_path,
+                              std::vector<YamlProxyGroup>* out_groups) {
+  if (!out_groups) return false;
+  out_groups->clear();
+  std::string content;
+  if (!ReadTextFileWithShareRetry(yaml_path, 8 * 1024 * 1024, &content)) {
+    return false;
+  }
+  bool in_groups = false;
+  bool in_proxies = false;
+  YamlProxyGroup current{};
+  bool has_current = false;
+
+  auto flush = [&]() {
+    if (has_current && !current.name.empty()) {
+      out_groups->push_back(std::move(current));
+    }
+    current = YamlProxyGroup{};
+    has_current = false;
+  };
+
+  size_t pos = 0;
+  while (pos < content.size()) {
+    const size_t eol = content.find('\n', pos);
+    std::string line = (eol == std::string::npos)
+                           ? content.substr(pos)
+                           : content.substr(pos, eol - pos);
+    pos = (eol == std::string::npos) ? content.size() : (eol + 1);
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    if (line.empty()) continue;
+
+    const bool indented =
+        line[0] == ' ' || line[0] == '\t';
+    if (!indented) {
+      const bool is_groups = line.rfind("proxy-groups:", 0) == 0;
+      if (in_groups && !is_groups) {
+        flush();
+      }
+      in_groups = is_groups;
+      in_proxies = false;
+      continue;
+    }
+    if (!in_groups) continue;
+
+    size_t indent = 0;
+    while (indent < line.size() && line[indent] == ' ') ++indent;
+    const std::string trimmed = TrimAscii(line);
+    if (trimmed.empty() || trimmed[0] == '#') continue;
+
+    if (indent == 2 && trimmed.rfind("- ", 0) == 0) {
+      flush();
+      has_current = true;
+      const std::string rest = TrimAscii(trimmed.substr(2));
+      if (rest.rfind("name:", 0) == 0) {
+        current.name = ParseYamlScalarText(rest.substr(5));
+      }
+      in_proxies = false;
+    } else if (indent == 4 && has_current) {
+      if (trimmed.rfind("name:", 0) == 0) {
+        current.name = ParseYamlScalarText(trimmed.substr(5));
+        in_proxies = false;
+      } else if (trimmed.rfind("type:", 0) == 0) {
+        current.type = ParseYamlScalarText(trimmed.substr(5));
+        for (char& ch : current.type) {
+          ch = static_cast<char>(
+              std::tolower(static_cast<unsigned char>(ch)));
+        }
+        if (current.type.size() > 24) current.type.resize(24);
+        in_proxies = false;
+      } else if (trimmed.rfind("proxies:", 0) == 0) {
+        const std::string rest = TrimAscii(trimmed.substr(8));
+        if (rest.size() >= 2 && rest.front() == '[') {
+          const size_t close = rest.rfind(']');
+          const std::string inner =
+              rest.substr(1, close != std::string::npos && close > 1
+                                 ? close - 1
+                                 : rest.size() - 1);
+          const auto items = ParseYamlFlowStringList(inner);
+          current.proxies.insert(current.proxies.end(), items.begin(),
+                                 items.end());
+          in_proxies = false;
+        } else {
+          in_proxies = rest.empty();
+        }
+      } else {
+        in_proxies = false;
+      }
+    } else if (indent >= 6 && in_proxies && trimmed.rfind("- ", 0) == 0) {
+      const std::string item = ParseYamlScalarText(trimmed.substr(2));
+      if (!item.empty()) current.proxies.push_back(item);
+    }
+  }
+  flush();
+  return !out_groups->empty();
+}
+
+struct sqlite3;
+struct sqlite3_stmt;
+
+// Dynamically loads the inbox Windows SQLite (winsqlite3.dll) so the runner
+// links no third-party database dependency.
+class WinSqliteApi {
+ public:
+  using OpenV2Fn = int (*)(const char*, sqlite3**, int, const char*);
+  using CloseFn = int (*)(sqlite3*);
+  using PrepareV2Fn = int (*)(sqlite3*, const char*, int, sqlite3_stmt**, const char**);
+  using StepFn = int (*)(sqlite3_stmt*);
+  using FinalizeFn = int (*)(sqlite3_stmt*);
+  using ColumnTextFn = const unsigned char* (*)(sqlite3_stmt*, int);
+  using ColumnBytesFn = int (*)(sqlite3_stmt*, int);
+  using BindTextFn = int (*)(sqlite3_stmt*, int, const char*, int, void (*)(void*));
+  using BindInt64Fn = int (*)(sqlite3_stmt*, int, int64_t);
+  using BusyTimeoutFn = int (*)(sqlite3*, int);
+  using ChangesFn = int (*)(sqlite3*);
+  using ColumnInt64Fn = int64_t (*)(sqlite3_stmt*, int);
+
+  HMODULE module = nullptr;
+  OpenV2Fn open_v2 = nullptr;
+  CloseFn close = nullptr;
+  PrepareV2Fn prepare_v2 = nullptr;
+  StepFn step = nullptr;
+  FinalizeFn finalize = nullptr;
+  ColumnTextFn column_text = nullptr;
+  ColumnBytesFn column_bytes = nullptr;
+  BindTextFn bind_text = nullptr;
+  BindInt64Fn bind_int64 = nullptr;
+  BusyTimeoutFn busy_timeout = nullptr;
+  ChangesFn changes = nullptr;
+  ColumnInt64Fn column_int64 = nullptr;
+
+  bool Load() {
+    if (module) return true;
+    module = LoadLibraryW(L"winsqlite3.dll");
+    if (!module) return false;
+    auto load = [this](const char* name, auto* dst) -> bool {
+      FARPROC proc = GetProcAddress(module, name);
+      if (!proc) return false;
+      *reinterpret_cast<FARPROC*>(dst) = proc;
+      return true;
+    };
+    return load("sqlite3_open_v2", &open_v2) &&
+           load("sqlite3_close", &close) &&
+           load("sqlite3_prepare_v2", &prepare_v2) &&
+           load("sqlite3_step", &step) &&
+           load("sqlite3_finalize", &finalize) &&
+           load("sqlite3_column_text", &column_text) &&
+           load("sqlite3_column_bytes", &column_bytes) &&
+           load("sqlite3_bind_text", &bind_text) &&
+           load("sqlite3_bind_int64", &bind_int64) &&
+           load("sqlite3_busy_timeout", &busy_timeout) &&
+           load("sqlite3_changes", &changes) &&
+           load("sqlite3_column_int64", &column_int64);
+  }
+};
+
+std::string ReadSqliteTextColumn(WinSqliteApi* api,
+                                 sqlite3_stmt* stmt,
+                                 int col) {
+  const unsigned char* text = api->column_text(stmt, col);
+  const int bytes = api->column_bytes(stmt, col);
+  if (!text || bytes <= 0) return {};
+  return std::string(reinterpret_cast<const char*>(text),
+                     static_cast<size_t>(bytes));
+}
+
+bool FlClashReadProfile(int64_t profile_id,
+                        int64_t* out_id,
+                        std::string* out_selected_map,
+                        std::string* out_subscription_info,
+                        std::string* out_current_group) {
+  if (out_id) *out_id = 0;
+  if (out_selected_map) out_selected_map->clear();
+  if (out_subscription_info) out_subscription_info->clear();
+  if (out_current_group) out_current_group->clear();
+
+  WinSqliteApi api;
+  if (!api.Load()) return false;
+  const std::wstring db_path = GetFlClashDataDir() + L"\\database.sqlite";
+  if (GetFileAttributesW(db_path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+    return false;
+  }
+  const std::string db_utf8 = WideToUtf8Local(db_path);
+  sqlite3* db = nullptr;
+  // SQLITE_OPEN_READWRITE(2) | SQLITE_OPEN_URI(0x40)
+  if (api.open_v2(db_utf8.c_str(), &db, 2 | 0x40, nullptr) != 0 || !db) {
+    return false;
+  }
+  api.busy_timeout(db, 600);
+
+  sqlite3_stmt* stmt = nullptr;
+  const char* sql_with_id =
+      "SELECT id, selected_map, subscription_info, current_group_name "
+      "FROM profiles WHERE id = ?1 LIMIT 1";
+  const char* sql_first =
+      "SELECT id, selected_map, subscription_info, current_group_name "
+      "FROM profiles ORDER BY \"order\" ASC LIMIT 1";
+  const bool use_id = profile_id != 0;
+  int rc = api.prepare_v2(db, use_id ? sql_with_id : sql_first, -1, &stmt,
+                          nullptr);
+  if (rc != 0 || !stmt) {
+    api.close(db);
+    return false;
+  }
+  if (use_id) {
+    api.bind_int64(stmt, 1, profile_id);
+  }
+  bool ok = false;
+  if (api.step(stmt) == 100) {  // SQLITE_ROW
+    if (out_id) *out_id = api.column_int64(stmt, 0);
+    if (out_selected_map) *out_selected_map = ReadSqliteTextColumn(&api, stmt, 1);
+    if (out_subscription_info) {
+      *out_subscription_info = ReadSqliteTextColumn(&api, stmt, 2);
+    }
+    if (out_current_group) {
+      *out_current_group = ReadSqliteTextColumn(&api, stmt, 3);
+    }
+    ok = true;
+  }
+  api.finalize(stmt);
+  api.close(db);
+  return ok;
+}
+
+bool FlClashWriteSelectedMap(int64_t profile_id,
+                             const std::string& selected_map_json) {
+  if (profile_id == 0) return false;
+  WinSqliteApi api;
+  if (!api.Load()) return false;
+  const std::wstring db_path = GetFlClashDataDir() + L"\\database.sqlite";
+  const std::string db_utf8 = WideToUtf8Local(db_path);
+  sqlite3* db = nullptr;
+  if (api.open_v2(db_utf8.c_str(), &db, 2 | 0x40, nullptr) != 0 || !db) {
+    return false;
+  }
+  api.busy_timeout(db, 1500);
+  sqlite3_stmt* stmt = nullptr;
+  const char* sql = "UPDATE profiles SET selected_map = ?1 WHERE id = ?2";
+  bool ok = false;
+  if (api.prepare_v2(db, sql, -1, &stmt, nullptr) == 0 && stmt) {
+    const int len = static_cast<int>(selected_map_json.size());
+    // SQLITE_TRANSIENT (-1 destructor) makes sqlite copy the bound text.
+    api.bind_text(stmt, 1, selected_map_json.c_str(), len,
+                  reinterpret_cast<void (*)(void*)>(-1));
+    api.bind_int64(stmt, 2, profile_id);
+    if (api.step(stmt) == 101 && api.changes(db) > 0) {  // SQLITE_DONE
+      ok = true;
+    }
+    api.finalize(stmt);
+  }
+  api.close(db);
+  return ok;
+}
+
+bool IsLoopbackHost(const std::string& host) {
+  return host == "127.0.0.1" || host == "localhost" || host == "::1" ||
+         host == "[::1]";
+}
+
+// Normalizes "127.0.0.1:9097" / ":9097" / "http://127.0.0.1:9097" into a
+// loopback-only base URL. Returns empty for non-local hosts.
+std::string NormalizeControllerBaseUrl(std::string raw) {
+  raw = TrimAscii(std::move(raw));
+  if (raw.empty()) return {};
+  for (char& ch : raw) {
+    ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+  }
+  if (raw.rfind("https://", 0) == 0) return {};  // local controllers are HTTP
+  if (raw.rfind("http://", 0) == 0) raw = raw.substr(7);
+  const size_t slash = raw.find('/');
+  if (slash != std::string::npos) raw = raw.substr(0, slash);
+  if (raw.empty()) return {};
+  std::string host;
+  std::string port;
+  if (raw.front() == ':') {
+    host = "127.0.0.1";
+    port = raw.substr(1);
+  } else {
+    const size_t colon = raw.rfind(':');
+    if (colon == std::string::npos) {
+      host = raw;
+      port = "9090";
+    } else {
+      host = raw.substr(0, colon);
+      port = raw.substr(colon + 1);
+    }
+  }
+  if (host == "0.0.0.0" || host == "::" || host == "[::]" || host.empty()) {
+    host = "127.0.0.1";
+  }
+  if (!IsLoopbackHost(host)) return {};
+  for (char ch : port) {
+    if (!std::isdigit(static_cast<unsigned char>(ch))) return {};
+  }
+  if (port.empty() || port.size() > 5) return {};
+  if (host == "::1") host = "[::1]";
+  return "http://" + host + ":" + port;
+}
+
+struct HttpClientResponse {
+  int status = 0;
+  std::string body;
+};
+
+// Minimal loopback-only HTTP/1.1 client over WinHTTP.
+bool HttpRequestLocal(const std::string& base_url,
+                      const std::string& method,
+                      const std::string& path_and_query,
+                      const std::string& secret,
+                      const std::string& body,
+                      HttpClientResponse* out) {
+  if (!out) return false;
+  *out = HttpClientResponse{};
+  if (base_url.rfind("http://", 0) != 0) return false;
+  std::string authority = base_url.substr(7);
+  std::string host = authority;
+  INTERNET_PORT port = INTERNET_DEFAULT_HTTP_PORT;
+  const size_t colon = authority.rfind(':');
+  if (colon != std::string::npos) {
+    host = authority.substr(0, colon);
+    const int p = std::atoi(authority.substr(colon + 1).c_str());
+    if (p <= 0 || p > 65535) return false;
+    port = static_cast<INTERNET_PORT>(p);
+  }
+  if (!IsLoopbackHost(host)) return false;
+
+  const std::wstring whost = Utf8ToWideLocal(host);
+  HINTERNET session = WinHttpOpen(L"LiquidGlassTaskbar/1.0",
+                                  WINHTTP_ACCESS_TYPE_NO_PROXY,
+                                  WINHTTP_NO_PROXY_NAME,
+                                  WINHTTP_NO_PROXY_BYPASS, 0);
+  if (!session) return false;
+  WinHttpSetTimeouts(session, 500, 500, 1200, 1200);
+  HINTERNET connect = WinHttpConnect(session, whost.c_str(), port, 0);
+  if (!connect) {
+    WinHttpCloseHandle(session);
+    return false;
+  }
+  const std::wstring wmethod = Utf8ToWideLocal(method);
+  const std::wstring wpath = Utf8ToWideLocal(path_and_query);
+  HINTERNET request = WinHttpOpenRequest(
+      connect, wmethod.c_str(), wpath.c_str(), nullptr, WINHTTP_NO_REFERER,
+      WINHTTP_DEFAULT_ACCEPT_TYPES, 0);
+  if (!request) {
+    WinHttpCloseHandle(connect);
+    WinHttpCloseHandle(session);
+    return false;
+  }
+
+  std::wstring headers;
+  if (!secret.empty()) {
+    headers = L"Authorization: Bearer " + Utf8ToWideLocal(secret) + L"\r\n";
+  }
+  if (!body.empty()) {
+    headers += L"Content-Type: application/json\r\n";
+  }
+  const DWORD body_len = static_cast<DWORD>(body.size());
+  const BOOL sent = WinHttpSendRequest(
+      request,
+      headers.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : headers.c_str(),
+      headers.empty() ? 0 : static_cast<DWORD>(headers.size()),
+      body.empty() ? WINHTTP_NO_REQUEST_DATA
+                   : const_cast<char*>(body.data()),
+      body_len, body_len, 0);
+  bool ok = sent && WinHttpReceiveResponse(request, nullptr);
+  if (ok) {
+    DWORD status = 0;
+    DWORD status_size = sizeof(status);
+    if (WinHttpQueryHeaders(
+            request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_size,
+            WINHTTP_NO_HEADER_INDEX)) {
+      out->status = static_cast<int>(status);
+    }
+    std::string response_body;
+    for (;;) {
+      DWORD avail = 0;
+      if (!WinHttpQueryDataAvailable(request, &avail)) break;
+      if (avail == 0) break;
+      if (response_body.size() + avail > 4 * 1024 * 1024) break;
+      std::string chunk(avail, '\0');
+      DWORD read = 0;
+      if (!WinHttpReadData(request, chunk.data(), avail, &read) || read == 0) {
+        break;
+      }
+      response_body.append(chunk.data(), read);
+    }
+    out->body = std::move(response_body);
+  }
+  WinHttpCloseHandle(request);
+  WinHttpCloseHandle(connect);
+  WinHttpCloseHandle(session);
+  return ok;
+}
+
+std::string PercentEncodePathSegment(const std::string& in) {
+  static const char kHex[] = "0123456789ABCDEF";
+  std::string out;
+  out.reserve(in.size() * 3);
+  for (unsigned char ch : in) {
+    if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') ||
+        (ch >= '0' && ch <= '9') || ch == '-' || ch == '_' || ch == '.' ||
+        ch == '~') {
+      out.push_back(static_cast<char>(ch));
+    } else {
+      out.push_back('%');
+      out.push_back(kHex[(ch >> 4) & 0xF]);
+      out.push_back(kHex[ch & 0xF]);
+    }
+  }
+  return out;
+}
+
+struct ClashControllerEndpoint {
+  std::string base_url;
+  std::string secret;
+  bool valid() const { return !base_url.empty(); }
+};
+
+ClashControllerEndpoint ResolveClashController(
+    const DetectedProxyClient& client) {
+  ClashControllerEndpoint ep{};
+  auto assign = [&ep](const std::string& controller, const std::string& secret) {
+    const std::string base = NormalizeControllerBaseUrl(controller);
+    if (base.empty()) return;
+    ep.base_url = base;
+    ep.secret = secret;
+  };
+
+  if (!client.flclash_prefs.external_controller.empty()) {
+    assign(client.flclash_prefs.external_controller, client.flclash_prefs.secret);
+    if (ep.valid()) return ep;
+  }
+
+  const std::wstring flclash_cfg = GetFlClashDataDir() + L"\\config.yaml";
+  std::string controller;
+  std::string secret;
+  if (ReadYamlTopLevelScalar(flclash_cfg, "external-controller", &controller)) {
+    ReadYamlTopLevelScalar(flclash_cfg, "secret", &secret);
+    assign(controller, secret);
+    if (ep.valid()) return ep;
+  }
+
+  const std::wstring verge_dir = GetClashVergeConfigDir();
+  if (!verge_dir.empty()) {
+    const std::wstring candidates[3] = {
+        verge_dir + L"\\clash-verge.yaml", verge_dir + L"\\verge.yaml",
+        verge_dir + L"\\config.yaml"};
+    for (const std::wstring& yaml_path : candidates) {
+      controller.clear();
+      secret.clear();
+      if (!ReadYamlTopLevelScalar(yaml_path, "external-controller",
+                                  &controller)) {
+        continue;
+      }
+      ReadYamlTopLevelScalar(yaml_path, "secret", &secret);
+      assign(controller, secret);
+      if (ep.valid()) return ep;
+    }
+  }
+  return ep;
+}
+
+void ParseTrafficJson(const std::string& json_text, ClashTrafficInfo* out) {
+  if (!out) return;
+  *out = ClashTrafficInfo{};
+  if (json_text.empty()) return;
+  lg_json::Value v;
+  if (!lg_json::Parse(json_text, &v) || !v.IsObject()) return;
+  double upload = 0.0;
+  double download = 0.0;
+  double total = 0.0;
+  double expire = 0.0;
+  v.GetNumber("upload", &upload);
+  v.GetNumber("download", &download);
+  v.GetNumber("total", &total);
+  v.GetNumber("expire", &expire);
+  if (upload < 0.0) upload = 0.0;
+  if (download < 0.0) download = 0.0;
+  if (total <= 0.0 && upload <= 0.0 && download <= 0.0) return;
+  out->available = true;
+  out->upload_bytes = static_cast<int64_t>(upload);
+  out->download_bytes = static_cast<int64_t>(download);
+  out->total_bytes = static_cast<int64_t>(total);
+  out->expire_sec = static_cast<int64_t>(expire);
+}
+
+bool ParseControllerProxies(const std::string& json_text,
+                            std::vector<ClashProxyGroupInfo>* out_groups) {
+  if (!out_groups) return false;
+  lg_json::Value root;
+  if (!lg_json::Parse(json_text, &root) || !root.IsObject()) return false;
+  const lg_json::Value* proxies = root.Find("proxies");
+  if (!proxies || !proxies->IsObject()) return false;
+
+  std::vector<ClashProxyGroupInfo> ordered;
+  std::vector<ClashProxyGroupInfo> global_last;
+  for (const lg_json::Member& member : proxies->AsObject()) {
+    const lg_json::Value& p = member.value;
+    if (!p.IsObject()) continue;
+    const lg_json::Value* all = p.Find("all");
+    if (!all || !all->IsArray()) continue;
+    ClashProxyGroupInfo g{};
+    std::string name;
+    std::string type;
+    std::string now;
+    p.GetString("name", &name);
+    if (name.empty()) name = member.key;
+    p.GetString("type", &type);
+    p.GetString("now", &now);
+    g.name = name;
+    g.type = type;
+    g.selected = now;
+    for (const lg_json::Value& n : all->AsArray()) {
+      if (!n.IsString()) continue;
+      ClashProxyNodeInfo node{};
+      node.name = n.AsString();
+      node.selected = (!now.empty() && node.name == now);
+      g.nodes.push_back(std::move(node));
+    }
+    if (g.nodes.empty()) continue;
+    if (name == "GLOBAL") {
+      global_last.push_back(std::move(g));
+    } else {
+      ordered.push_back(std::move(g));
+    }
+  }
+  ordered.insert(ordered.end(), std::make_move_iterator(global_last.begin()),
+                 std::make_move_iterator(global_last.end()));
+  *out_groups = std::move(ordered);
+  return !out_groups->empty();
+}
+
+void PopulateFlClashFileGroups(const DetectedProxyClient& client,
+                               const std::string& selected_map_json,
+                               ClashPanelSnapshot* snap) {
+  if (!snap) return;
+  const std::wstring cfg_path = GetFlClashDataDir() + L"\\config.yaml";
+  std::vector<YamlProxyGroup> yaml_groups;
+  if (!ParseFlClashConfigGroups(cfg_path, &yaml_groups)) return;
+
+  lg_json::Value selected_map;
+  const bool has_selected_map =
+      lg_json::Parse(selected_map_json, &selected_map) &&
+      selected_map.IsObject();
+
+  for (const YamlProxyGroup& yg : yaml_groups) {
+    if (yg.name.empty() || yg.proxies.empty()) continue;
+    // Only selector groups can be switched by the user.
+    if (!yg.type.empty() && yg.type != "select") continue;
+    ClashProxyGroupInfo g{};
+    g.name = yg.name;
+    g.type = yg.type.empty() ? "select" : yg.type;
+    std::string chosen;
+    if (has_selected_map) {
+      selected_map.GetString(yg.name, &chosen);
+    }
+    if (chosen.empty() ||
+        std::find(yg.proxies.begin(), yg.proxies.end(), chosen) ==
+            yg.proxies.end()) {
+      chosen = yg.proxies.front();
+    }
+    g.selected = chosen;
+    for (const std::string& p : yg.proxies) {
+      ClashProxyNodeInfo node{};
+      node.name = p;
+      node.selected = (p == chosen);
+      g.nodes.push_back(std::move(node));
+    }
+    snap->groups.push_back(std::move(g));
+  }
+  (void)client;
+}
+
+}  // namespace
+
+ClashPanelSnapshot QueryClashPanelSnapshot(const ClashHotkeyConfig& hotkeys) {
+  ClashPanelSnapshot snap{};
+  if (!hotkeys.enabled) {
+    snap.status_message = "disabled";
+    return snap;
+  }
+
+  const DetectedProxyClient client = DetectActiveProxyClient();
+  if (client.kind == ProxyClientKind::kNone) {
+    snap.status_message = "未检测到 Clash Verge Rev / FlClash";
+    return snap;
+  }
+  snap.connected = true;
+  snap.client_name =
+      client.kind == ProxyClientKind::kClashVerge ? "Clash Verge" : "FlClash";
+
+  bool connected_tmp = false;
+  QueryClashProxyMode(hotkeys, &connected_tmp, &snap.mode);
+
+  // FlClash profile store: subscription traffic + selected node map + id.
+  std::string selected_map_json;
+  std::string subscription_info_json;
+  std::string current_group_name;
+  int64_t profile_id = 0;
+  if (client.kind == ProxyClientKind::kFlClash ||
+      client.flclash_prefs.current_profile_id != 0) {
+    const int64_t wanted_id = client.flclash_prefs.current_profile_id;
+    if (!FlClashReadProfile(wanted_id, &profile_id, &selected_map_json,
+                            &subscription_info_json, &current_group_name) &&
+        wanted_id != 0) {
+      FlClashReadProfile(0, &profile_id, &selected_map_json,
+                         &subscription_info_json, &current_group_name);
+    }
+  }
+  ParseTrafficJson(subscription_info_json, &snap.traffic);
+
+  // 1) Preferred: live Clash external controller REST API.
+  const ClashControllerEndpoint ep = ResolveClashController(client);
+  if (ep.valid()) {
+    HttpClientResponse version_resp;
+    if (HttpRequestLocal(ep.base_url, "GET", "/version", ep.secret, "",
+                         &version_resp) &&
+        version_resp.status == 200) {
+      HttpClientResponse proxies_resp;
+      if (HttpRequestLocal(ep.base_url, "GET", "/proxies", ep.secret, "",
+                           &proxies_resp) &&
+          proxies_resp.status == 200) {
+        if (ParseControllerProxies(proxies_resp.body, &snap.groups)) {
+          snap.controller_available = true;
+          snap.can_switch_nodes = true;
+          snap.status_message = "controller";
+        }
+      }
+    }
+  }
+
+  // 2) Fallback: FlClash runtime config.yaml + SQLite selected_map.
+  if (snap.groups.empty() && client.kind == ProxyClientKind::kFlClash) {
+    PopulateFlClashFileGroups(client, selected_map_json, &snap);
+    if (!snap.groups.empty()) {
+      snap.can_switch_nodes = true;
+      snap.status_message = "file";
+    }
+  }
+
+  if (!snap.groups.empty()) {
+    bool matched_default = false;
+    for (const ClashProxyGroupInfo& g : snap.groups) {
+      if (!current_group_name.empty() && g.name == current_group_name) {
+        snap.default_group = g.name;
+        matched_default = true;
+        break;
+      }
+    }
+    if (!matched_default) {
+      for (const ClashProxyGroupInfo& g : snap.groups) {
+        if (g.type == "select" || g.type == "Selector") {
+          snap.default_group = g.name;
+          matched_default = true;
+          break;
+        }
+      }
+    }
+    if (!matched_default) snap.default_group = snap.groups.front().name;
+  } else if (snap.status_message.empty()) {
+    snap.status_message = client.kind == ProxyClientKind::kFlClash
+                              ? "未读取到代理节点，请先在 FlClash 中启用配置"
+                              : "Clash 外部控制器未开启，无法读取节点";
+  }
+  return snap;
+}
+
+bool SetClashProxyNode(const std::string& group, const std::string& node) {
+  if (group.empty() || node.empty()) return false;
+  const DetectedProxyClient client = DetectActiveProxyClient();
+  if (client.kind == ProxyClientKind::kNone) return false;
+
+  // 1) Live switch through the Clash external controller.
+  const ClashControllerEndpoint ep = ResolveClashController(client);
+  if (ep.valid()) {
+    lg_json::Value body = lg_json::Value::Object();
+    body.Set("name", lg_json::Value::String(node));
+    const std::string path = "/proxies/" + PercentEncodePathSegment(group);
+    HttpClientResponse resp;
+    if (HttpRequestLocal(ep.base_url, "PUT", path, ep.secret,
+                         lg_json::Serialize(body), &resp) &&
+        resp.status >= 200 && resp.status < 300) {
+      return true;
+    }
+  }
+
+  // 2) FlClash profile store fallback (persisted selected_map).
+  if (client.kind == ProxyClientKind::kFlClash) {
+    int64_t profile_id = 0;
+    std::string current_map;
+    std::string info;
+    std::string cur_group;
+    if (FlClashReadProfile(client.flclash_prefs.current_profile_id,
+                           &profile_id, &current_map, &info, &cur_group) &&
+        profile_id != 0) {
+      lg_json::Value map;
+      if (!lg_json::Parse(current_map, &map) || !map.IsObject()) {
+        map = lg_json::Value::Object();
+      }
+      map.Set(group, lg_json::Value::String(node));
+      return FlClashWriteSelectedMap(profile_id, lg_json::Serialize(map));
+    }
+  }
+  return false;
+}
+
 bool SetDefaultAudioOutputDevice(const std::wstring& device_id) {
   if (device_id.empty()) return false;
   Microsoft::WRL::ComPtr<IPolicyConfig> policy;
@@ -2685,6 +3806,126 @@ bool DisconnectActiveWifi() {
   return disconnected;
 }
 
+namespace {
+
+std::wstring QueryCurrentUserSidString() {
+  HANDLE token = nullptr;
+  if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token) || !token) {
+    return {};
+  }
+  DWORD size = 0;
+  GetTokenInformation(token, TokenUser, nullptr, 0, &size);
+  std::wstring sid_text;
+  if (size > 0) {
+    std::vector<uint8_t> buffer(size);
+    if (GetTokenInformation(token, TokenUser, buffer.data(), size, &size)) {
+      const auto* user = reinterpret_cast<const TOKEN_USER*>(buffer.data());
+      LPWSTR raw = nullptr;
+      if (ConvertSidToStringSidW(user->User.Sid, &raw) && raw) {
+        sid_text = raw;
+        LocalFree(raw);
+      }
+    }
+  }
+  CloseHandle(token);
+  return sid_text;
+}
+
+bool IsRegularAccountPictureFile(const WIN32_FIND_DATAW& fd) {
+  if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) return false;
+  const std::wstring low = ToLowerW(std::wstring(fd.cFileName));
+  if (low == L"desktop.ini") return false;
+  if (low.size() < 4) return false;
+  const std::wstring ext = low.substr(low.size() - 4);
+  return ext == L".jpg" || ext == L".jpeg" || ext == L".png" ||
+         ext == L".bmp";
+}
+
+std::wstring NewestAccountPictureInDir(const std::wstring& dir) {
+  if (dir.empty()) return {};
+  WIN32_FIND_DATAW fd{};
+  HANDLE find = FindFirstFileW((dir + L"\\*").c_str(), &fd);
+  if (find == INVALID_HANDLE_VALUE) return {};
+  std::wstring best;
+  ULONGLONG best_time = 0;
+  do {
+    if (!IsRegularAccountPictureFile(fd)) continue;
+    ULARGE_INTEGER stamp{};
+    stamp.LowPart = fd.ftLastWriteTime.dwLowDateTime;
+    stamp.HighPart = fd.ftLastWriteTime.dwHighDateTime;
+    if (best.empty() || stamp.QuadPart > best_time) {
+      best_time = stamp.QuadPart;
+      best = dir + L"\\" + fd.cFileName;
+    }
+  } while (FindNextFileW(find, &fd));
+  FindClose(find);
+  return best;
+}
+
+// Resolves the signed-in user's Windows account picture, preferring the
+// classic public AccountPictures folder registered by Windows Settings.
+std::wstring FindAccountPicturePathForSid(const std::wstring& sid) {
+  if (sid.empty()) return {};
+  const std::wstring reg_path =
+      L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\AccountPicture\\Users\\" +
+      sid;
+  HKEY key = nullptr;
+  if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, reg_path.c_str(), 0, KEY_READ, &key) ==
+          ERROR_SUCCESS &&
+      key) {
+    static const wchar_t* kValueNames[] = {L"Image448", L"Image240",
+                                           L"Image192", L"Image96",
+                                           L"Image64", L"Image48",
+                                           L"Image32"};
+    for (const wchar_t* value_name : kValueNames) {
+      wchar_t path_buf[1024] = {};
+      DWORD bytes = sizeof(path_buf) - sizeof(wchar_t);
+      DWORD type = 0;
+      if (RegQueryValueExW(key, value_name, nullptr, &type,
+                           reinterpret_cast<LPBYTE>(path_buf),
+                           &bytes) == ERROR_SUCCESS &&
+          (type == REG_SZ || type == REG_EXPAND_SZ) && path_buf[0] != L'\0') {
+        std::wstring candidate(path_buf);
+        if (type == REG_EXPAND_SZ) {
+          wchar_t expanded[1024] = {};
+          const DWORD n = ExpandEnvironmentStringsW(path_buf, expanded,
+                                                    ARRAYSIZE(expanded));
+          if (n > 0 && n < ARRAYSIZE(expanded)) candidate = expanded;
+        }
+        if (GetFileAttributesW(candidate.c_str()) != INVALID_FILE_ATTRIBUTES) {
+          RegCloseKey(key);
+          return candidate;
+        }
+      }
+    }
+    RegCloseKey(key);
+  }
+
+  PWSTR public_dir = nullptr;
+  if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Public, 0, nullptr,
+                                     &public_dir)) &&
+      public_dir) {
+    const std::wstring found = NewestAccountPictureInDir(
+        std::wstring(public_dir) + L"\\AccountPictures\\" + sid);
+    CoTaskMemFree(public_dir);
+    if (!found.empty()) return found;
+  }
+
+  PWSTR appdata_dir = nullptr;
+  if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr,
+                                     &appdata_dir)) &&
+      appdata_dir) {
+    const std::wstring found = NewestAccountPictureInDir(
+        std::wstring(appdata_dir) +
+        L"\\Microsoft\\Windows\\AccountPictures\\" + sid);
+    CoTaskMemFree(appdata_dir);
+    if (!found.empty()) return found;
+  }
+  return {};
+}
+
+}  // namespace
+
 std::wstring QueryCurrentUserName() {
   wchar_t buf[256] = {};
   DWORD len = ARRAYSIZE(buf);
@@ -2692,6 +3933,55 @@ std::wstring QueryCurrentUserName() {
     return std::wstring(buf, len - 1);
   }
   return L"Windows User";
+}
+
+UserDisplayInfo QueryCurrentUserDisplayInfo() {
+  UserDisplayInfo info{};
+  info.account_name = QueryCurrentUserName();
+  const std::wstring sid = QueryCurrentUserSidString();
+  info.avatar_path = FindAccountPicturePathForSid(sid);
+
+  // 1) Friendly account display name (e.g. "HKX BPL" instead of the SAM /
+  // Microsoft-account e-mail alias returned by GetUserNameW).
+  std::wstring display;
+  wchar_t ex_buf[512] = {};
+  ULONG ex_len = ARRAYSIZE(ex_buf);
+  if (GetUserNameExW(NameDisplay, ex_buf, &ex_len) && ex_buf[0] != L'\0') {
+    display = TrimWideLocal(std::wstring(ex_buf));
+  }
+
+  // 2) LogonUI last-logon display name, only when it belongs to this SID.
+  if (display.empty() && !sid.empty()) {
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                      L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\"
+                      L"Authentication\\LogonUI",
+                      0, KEY_READ, &key) == ERROR_SUCCESS &&
+        key) {
+      wchar_t sid_buf[256] = {};
+      DWORD sid_bytes = sizeof(sid_buf) - sizeof(wchar_t);
+      wchar_t name_buf[512] = {};
+      DWORD name_bytes = sizeof(name_buf) - sizeof(wchar_t);
+      const bool sid_ok =
+          RegQueryValueExW(key, L"LastLoggedOnUserSID", nullptr, nullptr,
+                           reinterpret_cast<LPBYTE>(sid_buf),
+                           &sid_bytes) == ERROR_SUCCESS &&
+          _wcsicmp(sid_buf, sid.c_str()) == 0;
+      const bool name_ok =
+          RegQueryValueExW(key, L"LastLoggedOnDisplayName", nullptr, nullptr,
+                           reinterpret_cast<LPBYTE>(name_buf),
+                           &name_bytes) == ERROR_SUCCESS &&
+          name_buf[0] != L'\0';
+      if (sid_ok && name_ok) {
+        display = TrimWideLocal(std::wstring(name_buf));
+      }
+      RegCloseKey(key);
+    }
+  }
+
+  if (display.empty()) display = info.account_name;
+  info.display_name = display;
+  return info;
 }
 
 bool QueryWindowsUpdatePending() {
@@ -3198,6 +4488,63 @@ StartMenuScanResult EnumerateStartMenuAppsOnSta(int icon_size,
   }
 
   return scan;
+}
+
+bool ExtractPinnedIconPrgba(const std::wstring& exe_path,
+                            const std::wstring& aumid,
+                            const std::wstring& shortcut_path,
+                            int icon_size,
+                            IWICImagingFactory* wic,
+                            std::vector<uint8_t>* out_pixels) {
+  if (!wic || !out_pixels || icon_size <= 0) return false;
+  out_pixels->clear();
+
+  const bool aumid_has_package_id = aumid.find(L'!') != std::wstring::npos;
+  const bool prefer_apps_folder_icon =
+      !aumid.empty() &&
+      ((exe_path.empty() && shortcut_path.empty()) || aumid_has_package_id);
+
+  auto try_apps_folder = [&]() -> bool {
+    return !aumid.empty() && ExtractAppsFolderIconPrgba(aumid, icon_size, wic,
+                                                        out_pixels);
+  };
+
+  if (prefer_apps_folder_icon && try_apps_folder()) {
+    return true;
+  }
+
+  // Resolve shortcuts to their target / custom icon location first so the
+  // `.lnk` link-arrow overlay can never be rasterized into the pinned icon.
+  std::wstring candidates[3];
+  int candidate_count = 0;
+  const std::wstring resolved_shortcut =
+      ResolveShortcutIconSourcePath(shortcut_path);
+  if (!shortcut_path.empty() && resolved_shortcut != shortcut_path) {
+    candidates[candidate_count++] = resolved_shortcut;
+  }
+  if (!exe_path.empty()) {
+    const std::wstring resolved_exe = ResolveShortcutIconSourcePath(exe_path);
+    if (!EndsWithLnk(exe_path)) {
+      candidates[candidate_count++] = exe_path;
+    } else if (!resolved_exe.empty() && !EndsWithLnk(resolved_exe)) {
+      candidates[candidate_count++] = resolved_exe;
+    }
+  }
+  if (!shortcut_path.empty() && !EndsWithLnk(shortcut_path) &&
+      candidate_count < 3) {
+    candidates[candidate_count++] = shortcut_path;
+  }
+
+  for (int i = 0; i < candidate_count; ++i) {
+    if (ExtractIconFileNoOverlayPrgba(candidates[i], icon_size, wic,
+                                      out_pixels)) {
+      return true;
+    }
+  }
+  if (!prefer_apps_folder_icon && try_apps_folder()) {
+    return true;
+  }
+  return false;
 }
 
 }  // namespace shell_panels

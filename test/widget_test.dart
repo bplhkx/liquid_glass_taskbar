@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
@@ -3436,5 +3438,425 @@ void main() {
     await tester.pumpAndSettle();
     final finalRect = tester.getRect(trayFinder);
     expect(finalRect.center.dy, closeTo(720 - 24.0, 1.0));
+  });
+
+  test('StartMenuData parses independent pinned layout, folders and avatar path', () {
+    final data = StartMenuData.fromMap(<Object?, Object?>{
+      'userName': 'HKX BPL',
+      'userAvatarPath': r'C:\Users\Public\AccountPictures\S-1-5-21\avatar.jpg',
+      'revision': 3,
+      'apps': <Object?>[],
+      'pinnedLayout': <Object?>[
+        <Object?, Object?>{
+          'type': 'app',
+          'id': 'edge',
+          'name': 'Edge',
+          'targetPath': r'C:\Edge\msedge.exe',
+          'iconSlot': 4,
+        },
+        <Object?, Object?>{
+          'type': 'folder',
+          'id': 'folder-1',
+          'name': '工具',
+          'apps': <Object?>[
+            <Object?, Object?>{
+              'name': 'Terminal',
+              'targetPath': r'C:\wt.exe',
+              'iconSlot': 5,
+            },
+            <Object?, Object?>{
+              'name': 'Notepad',
+              'shortcutPath': r'C:\Start\Notepad.lnk',
+              'iconSlot': 6,
+            },
+          ],
+        },
+      ],
+    });
+    expect(data.userName, 'HKX BPL');
+    expect(data.userAvatarPath, contains('AccountPictures'));
+    expect(data.pinnedLayout, isNotNull);
+    expect(data.pinnedLayout!.length, 2);
+    expect(data.pinnedLayout![0], isA<StartPinnedApp>());
+    final folder = data.pinnedLayout![1] as StartPinnedFolder;
+    expect(folder.name, '工具');
+    expect(folder.apps.map((a) => a.name), <String>['Terminal', 'Notepad']);
+    // Legacy payload without pinnedLayout stays null (falls back to legacy pins).
+    expect(StartMenuData.fromMap(const <Object?, Object?>{}).pinnedLayout, isNull);
+    // Layout JSON round-trip preserves folders + apps.
+    final encoded = jsonEncode([for (final e in data.pinnedLayout!) e.toJson()]);
+    final decoded = (jsonDecode(encoded) as List<Object?>)
+        .cast<Map<Object?, Object?>>()
+        .map(StartPinnedEntry.fromMap)
+        .toList();
+    expect(decoded.length, 2);
+    expect((decoded[1] as StartPinnedFolder).apps.length, 2);
+  });
+
+  testWidgets(
+      'Start Menu pinned layout renders folders, context menu actions, and rename flow',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final updatedLayouts = <List<StartPinnedEntry>>[];
+    final unpinned = <StartMenuAppItem>[];
+    final located = <StartMenuAppItem>[];
+    const appA = StartMenuAppItem(
+      name: 'Alpha',
+      targetPath: r'C:\Apps\alpha.exe',
+      iconSlot: 1,
+    );
+    const appB = StartMenuAppItem(
+      name: 'Beta',
+      targetPath: r'C:\Apps\beta.exe',
+      iconSlot: 2,
+    );
+    const appC = StartMenuAppItem(
+      name: 'Gamma',
+      targetPath: r'C:\Apps\gamma.exe',
+      iconSlot: 3,
+    );
+    final layout = <StartPinnedEntry>[
+      const StartPinnedApp(app: appA),
+      const StartPinnedFolder(
+        folderId: 'f1',
+        name: '工具',
+        apps: <StartMenuAppItem>[appB, appC],
+      ),
+    ];
+
+    await tester.pumpWidget(
+      LiquidGlassWidgets.wrap(
+        adaptiveQuality: false,
+        respectSystemAccessibility: false,
+        theme: const GlassThemeData.ios27(brightness: Brightness.dark),
+        child: MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: LiquidStartMenu(
+                isDarkGlass: true,
+                data: StartMenuData(userName: 'HKX BPL', pinnedLayout: layout),
+                pinnedWindows: const [],
+                iconAtlasTextureId: 101,
+                iconAtlasCols: 16,
+                iconAtlasRows: 16,
+                startMenuAtlasTextureId: 202,
+                startMenuAtlasCols: 24,
+                startMenuAtlasRows: 24,
+                onLaunchPath: (_) {},
+                onPinApp: (_, _) {},
+                onPinStartApp: (_) {},
+                onUnpinStartApp: unpinned.add,
+                onOpenAppLocation: located.add,
+                onUpdatePinnedLayout: updatedLayouts.add,
+                onPowerAction: (_) {},
+                onDismiss: () {},
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Alpha'), findsOneWidget);
+    expect(find.text('工具'), findsOneWidget);
+    expect(find.text('Beta'), findsNothing);
+
+    // Right-click pinned app tile: independent Start Menu / taskbar actions.
+    await tester.tapAt(
+      tester.getCenter(find.text('Alpha')),
+      buttons: kSecondaryMouseButton,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('从开始菜单取消固定'), findsOneWidget);
+    expect(find.text('打开文件位置'), findsOneWidget);
+    await tester.tap(find.text('打开文件位置'));
+    await tester.pumpAndSettle();
+    expect(located.single.name, 'Alpha');
+
+    await tester.tapAt(
+      tester.getCenter(find.text('Alpha')),
+      buttons: kSecondaryMouseButton,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('从开始菜单取消固定'));
+    await tester.pumpAndSettle();
+    expect(unpinned.single.name, 'Alpha');
+
+    // Tap folder tile -> folder panel with children and header actions.
+    await tester.tap(find.text('工具'));
+    await tester.pumpAndSettle();
+    expect(find.text('Beta'), findsOneWidget);
+    expect(find.text('Gamma'), findsOneWidget);
+    expect(find.text('返回'), findsOneWidget);
+
+    // Rename the folder.
+    await tester.tap(find.text('重命名'));
+    await tester.pumpAndSettle();
+    expect(find.text('重命名文件夹'), findsOneWidget);
+    await tester.enterText(find.byType(TextField).last, '常用工具');
+    await tester.tap(find.text('确定'));
+    await tester.pumpAndSettle();
+    final last = updatedLayouts.last;
+    expect(last.whereType<StartPinnedFolder>().single.name, '常用工具');
+
+    // Move an app out of the folder -> folder dissolves when one app remains.
+    await tester.tapAt(
+      tester.getCenter(find.text('Gamma')),
+      buttons: kSecondaryMouseButton,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('移出文件夹'), findsOneWidget);
+    await tester.tap(find.text('移出文件夹'));
+    await tester.pumpAndSettle();
+    // One child left -> the folder auto-dissolves and its app returns to the grid.
+    expect(updatedLayouts.last.whereType<StartPinnedFolder>(), isEmpty);
+    expect(updatedLayouts.last.length, 2);
+    expect(
+      updatedLayouts.last.whereType<StartPinnedApp>().map((e) => e.app.name),
+      <String>['Alpha', 'Beta'],
+    );
+    // The dissolved folder returns straight to the pinned grid.
+    expect(find.text('Alpha'), findsOneWidget);
+    expect(find.text('Beta'), findsOneWidget);
+    expect(find.text('Gamma'), findsNothing);
+  });
+
+  testWidgets(
+      'Start Menu pinned tiles drag onto each other to create an Android-style folder',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final updated = <List<StartPinnedEntry>>[];
+    const appA = StartMenuAppItem(
+      name: 'Alpha',
+      targetPath: r'C:\Apps\alpha.exe',
+      iconSlot: 1,
+    );
+    const appB = StartMenuAppItem(
+      name: 'Beta',
+      targetPath: r'C:\Apps\beta.exe',
+      iconSlot: 2,
+    );
+    final layout = <StartPinnedEntry>[
+      const StartPinnedApp(app: appA),
+      const StartPinnedApp(app: appB),
+    ];
+
+    await tester.pumpWidget(
+      LiquidGlassWidgets.wrap(
+        adaptiveQuality: false,
+        respectSystemAccessibility: false,
+        theme: const GlassThemeData.ios27(brightness: Brightness.dark),
+        child: MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: LiquidStartMenu(
+                isDarkGlass: true,
+                data: StartMenuData(userName: 'Dev', pinnedLayout: layout),
+                pinnedWindows: const [],
+                iconAtlasTextureId: 101,
+                iconAtlasCols: 16,
+                iconAtlasRows: 16,
+                startMenuAtlasTextureId: 202,
+                startMenuAtlasCols: 24,
+                startMenuAtlasRows: 24,
+                onLaunchPath: (_) {},
+                onPinApp: (_, _) {},
+                onPinStartApp: (_) {},
+                onUpdatePinnedLayout: updated.add,
+                onPowerAction: (_) {},
+                onDismiss: () {},
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final from = tester.getCenter(find.text('Alpha'));
+    final to = tester.getCenter(find.text('Beta'));
+    final gesture = await tester.startGesture(from, kind: PointerDeviceKind.mouse);
+    await tester.pump(const Duration(milliseconds: 16));
+    await gesture.moveBy(const Offset(24, 0));
+    await tester.pump();
+    await gesture.moveTo(to);
+    await tester.pump(const Duration(milliseconds: 16));
+    await gesture.up();
+    await tester.pumpAndSettle();
+
+    expect(updated, isNotEmpty);
+    final entries = updated.last;
+    expect(entries.length, 1);
+    expect(entries.single, isA<StartPinnedFolder>());
+    final folder = entries.single as StartPinnedFolder;
+    expect(folder.apps.map((a) => a.name).toSet(), <String>{'Alpha', 'Beta'});
+    // New folder tile appears in the grid.
+    expect(find.text('文件夹'), findsOneWidget);
+  });
+
+  testWidgets('Start Menu footer renders the Windows avatar image and display name',
+      (WidgetTester tester) async {
+    final dir = Directory.systemTemp.createTempSync('lgt_avatar_test');
+    addTearDown(() {
+      try {
+        dir.deleteSync(recursive: true);
+      } catch (_) {}
+    });
+    final avatarFile = File('${dir.path}${Platform.pathSeparator}avatar.png');
+    avatarFile.writeAsBytesSync(base64Decode(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+    ));
+
+    await tester.pumpWidget(
+      LiquidGlassWidgets.wrap(
+        adaptiveQuality: false,
+        respectSystemAccessibility: false,
+        theme: const GlassThemeData.ios27(brightness: Brightness.light),
+        child: MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: LiquidStartMenu(
+                isDarkGlass: false,
+                data: StartMenuData(
+                  userName: 'HKX BPL',
+                  userAvatarPath: avatarFile.path,
+                ),
+                pinnedWindows: const [],
+                iconAtlasTextureId: 101,
+                iconAtlasCols: 16,
+                iconAtlasRows: 16,
+                startMenuAtlasTextureId: 202,
+                startMenuAtlasCols: 24,
+                startMenuAtlasRows: 24,
+                onLaunchPath: (_) {},
+                onPinApp: (_, _) {},
+                onPowerAction: (_) {},
+                onDismiss: () {},
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+
+    expect(find.text('HKX BPL'), findsOneWidget);
+    final image = tester.widget<Image>(find.byType(Image));
+    expect(image.image, isA<FileImage>());
+    expect((image.image as FileImage).file.path, avatarFile.path);
+  });
+
+  testWidgets(
+      'Control Center Clash proxy tile expands into a full-panel node switcher with traffic remaining and back button',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final selectedNodes = <(String, String)>[];
+    var refreshCount = 0;
+    const state = ClashPanelState(
+      connected: true,
+      clientName: 'FlClash',
+      mode: 'rule',
+      canSwitchNodes: true,
+      controllerAvailable: true,
+      defaultGroup: '节点选择',
+      trafficAvailable: true,
+      uploadBytes: 100 * 1024 * 1024,
+      downloadBytes: 2 * 1024 * 1024 * 1024,
+      totalBytes: 10 * 1024 * 1024 * 1024,
+      expireSec: 1801384340,
+      groups: [
+        ClashProxyGroup(
+          name: '节点选择',
+          type: 'select',
+          selected: '香港 01',
+          nodes: [
+            ClashProxyNode(name: '香港 01', selected: true),
+            ClashProxyNode(name: '日本 02'),
+          ],
+        ),
+        ClashProxyGroup(
+          name: 'Steam',
+          type: 'select',
+          selected: 'DIRECT',
+          nodes: [ClashProxyNode(name: 'DIRECT', selected: true)],
+        ),
+      ],
+    );
+
+    await tester.pumpWidget(
+      LiquidGlassWidgets.wrap(
+        adaptiveQuality: false,
+        respectSystemAccessibility: false,
+        theme: const GlassThemeData.ios27(brightness: Brightness.dark),
+        child: MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: LiquidControlCenter(
+                isDarkGlass: true,
+                status: const SystemStatus(),
+                controlState: const ControlCenterState(
+                  ethernetConnected: true,
+                  clashConnected: true,
+                  clashMode: 'rule',
+                ),
+                volume: 0.5,
+                onVolumeChanged: (_) {},
+                onToggleMute: () {},
+                onSelectAudioDevice: (_) {},
+                onDisconnectWifi: () {},
+                onRunAction: (_) {},
+                onSelectClashMode: (_) {},
+                clashPanelState: state,
+                onRequestClashPanelState: () async {
+                  refreshCount++;
+                },
+                onSelectClashNode: (group, node) async {
+                  selectedNodes.add((group, node));
+                },
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('代理模式'));
+    await tester.pumpAndSettle();
+
+    expect(refreshCount, 1);
+    expect(find.text('返回'), findsOneWidget);
+    expect(find.text('剩余流量'), findsOneWidget);
+    expect(find.textContaining('7.90 GB'), findsOneWidget);
+    expect(find.text('日本 02'), findsOneWidget);
+    expect(find.text('Steam'), findsOneWidget);
+
+    await tester.tap(find.text('日本 02'));
+    await tester.pumpAndSettle();
+    expect(selectedNodes.single, ('节点选择', '日本 02'));
+
+    // Switch group chip -> shows that group's nodes.
+    await tester.tap(find.text('Steam'));
+    await tester.pumpAndSettle();
+    expect(find.text('DIRECT'), findsOneWidget);
+
+    await tester.tap(find.text('返回'));
+    await tester.pumpAndSettle();
+    expect(find.text('剩余流量'), findsNothing);
+    expect(find.text('代理模式'), findsOneWidget);
   });
 }
