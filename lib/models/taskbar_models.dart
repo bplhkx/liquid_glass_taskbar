@@ -1106,6 +1106,7 @@ class ClashControllerConfig {
     this.overrideSet = false,
     this.effectiveController = '',
     this.autoDetected = false,
+    this.autoDetectedController = '',
   });
 
   factory ClashControllerConfig.fromMap(Map<Object?, Object?> map) {
@@ -1116,6 +1117,8 @@ class ClashControllerConfig {
       effectiveController:
           ((map['effectiveController'] as String?) ?? '').trim(),
       autoDetected: (map['autoDetected'] as bool?) ?? false,
+      autoDetectedController:
+          ((map['autoDetectedController'] as String?) ?? '').trim(),
     );
   }
 
@@ -1134,6 +1137,10 @@ class ClashControllerConfig {
 
   /// True when the effective endpoint was auto-detected from the proxy client.
   final bool autoDetected;
+
+  /// Auto-detected controller address ignoring any manual override (empty when
+  /// no proxy client config exposes one).
+  final String autoDetectedController;
 }
 
 /// Result of saving / testing the Clash controller connection.

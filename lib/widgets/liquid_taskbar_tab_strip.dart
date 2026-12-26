@@ -184,6 +184,7 @@ class LiquidTaskbarTabStrip extends StatefulWidget {
     this.onCloseWindow,
     this.onHoverTooltip,
     this.onHideTooltip,
+    this.startMenuOpen = false,
     super.key,
   });
 
@@ -219,6 +220,11 @@ class LiquidTaskbarTabStrip extends StatefulWidget {
   final ValueChanged<int>? onCloseWindow;
   final void Function(String text, double anchorX)? onHoverTooltip;
   final VoidCallback? onHideTooltip;
+
+  /// True while the Start Menu overlay is open. The liquid selection lens
+  /// stays parked on the Windows / Start icon in that state and only moves
+  /// when the pointer actually points at another taskbar icon.
+  final bool startMenuOpen;
 
   @override
   State<LiquidTaskbarTabStrip> createState() => _LiquidTaskbarTabStripState();
@@ -399,6 +405,13 @@ class _LiquidTaskbarTabStripState extends State<LiquidTaskbarTabStrip>
     if (hoveredIdx != null) {
       _lastValidKey = _hoveredKey!;
       return hoveredIdx;
+    }
+    // While the Start Menu is open, keep the selection lens pinned on the
+    // Windows (Start) button instead of following the active app window.
+    // Only an actual hover over another icon (handled above) moves it.
+    if (widget.startMenuOpen) {
+      _lastValidKey = _kStartSlotKey;
+      return 0;
     }
     final activeIdx = _activeWindowLiveIndex;
     if (activeIdx != null) {
@@ -1336,7 +1349,8 @@ class _LiquidTaskbarTabStripState extends State<LiquidTaskbarTabStrip>
                                   )
                                 : IndicatorJelly.identity;
 
-                            final effectiveVisible = hasActiveSlot ||
+                            final effectiveVisible = widget.startMenuOpen ||
+                                hasActiveSlot ||
                                 _hoveredKey != null ||
                                 _isDragging ||
                                 _isPressed ||
@@ -1352,7 +1366,7 @@ class _LiquidTaskbarTabStripState extends State<LiquidTaskbarTabStrip>
                                 _tapPulseActive ||
                                 isMoving) {
                               thicknessTarget = 1.0;
-                            } else if (_hoveredKey != null) {
+                            } else if (_hoveredKey != null || widget.startMenuOpen) {
                               thicknessTarget = 0.92;
                             } else {
                               thicknessTarget = 0.0;

@@ -318,6 +318,66 @@ class _LiquidPopupGlassPlateState extends State<LiquidPopupGlassPlate> {
   }
 }
 
+/// Paints the native desktop snapshot captured for the active overlay, aligned
+/// 1:1 with the real screen pixels behind [popupLeft]/[popupTop]. Falls back to
+/// a soft desktop-like gradient when no valid capture texture exists.
+Widget buildOverlayDesktopBackdropLayer({
+  required double dpr,
+  required BackdropInfo? backdrop,
+  required double? popupLeft,
+  required double? popupTop,
+  required bool isDarkGlass,
+}) {
+  final b = backdrop;
+  final left = popupLeft;
+  final top = popupTop;
+  final hasCaptured = b != null &&
+      left != null &&
+      top != null &&
+      b.overlayTextureId >= 0 &&
+      b.overlayWidth > 0 &&
+      b.overlayHeight > 0;
+  if (!hasCaptured) {
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: isDarkGlass
+              ? const [
+                  Color(0xFF3A4A78),
+                  Color(0xFF1B2438),
+                  Color(0xFF0B0F1B),
+                ]
+              : const [
+                  Color(0xFFF7FAFF),
+                  Color(0xFFDCE7FF),
+                  Color(0xFFC9D8F6),
+                ],
+        ),
+      ),
+      child: const SizedBox.expand(),
+    );
+  }
+  return ClipRect(
+    child: Stack(
+      fit: StackFit.expand,
+      children: [
+        Positioned(
+          left: b.overlayOriginX / dpr - left,
+          top: b.overlayOriginY / dpr - top,
+          width: b.overlayWidth / dpr,
+          height: b.overlayHeight / dpr,
+          child: Texture(
+            textureId: b.overlayTextureId,
+            filterQuality: FilterQuality.medium,
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
 /// Frosted Liquid Glass surface for standalone overlay popups (notably the
 /// taskbar / pinned-icon right-click menu): draws the captured desktop
 /// snapshot underneath, then a real [BackdropFilter] Gaussian blur with a
@@ -348,56 +408,13 @@ class LiquidFrostedGlassSurface extends StatelessWidget {
   final double? popupTop;
   final Widget? child;
 
-  Widget _buildBackdrop(double dpr) {
-    final b = backdrop;
-    final left = popupLeft;
-    final top = popupTop;
-    final hasCaptured = b != null &&
-        left != null &&
-        top != null &&
-        b.overlayTextureId >= 0 &&
-        b.overlayWidth > 0 &&
-        b.overlayHeight > 0;
-    if (!hasCaptured) {
-      return DecoratedBox(
-        decoration: BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: isDarkGlass
-                ? const [
-                    Color(0xFF3A4A78),
-                    Color(0xFF1B2438),
-                    Color(0xFF0B0F1B),
-                  ]
-                : const [
-                    Color(0xFFF7FAFF),
-                    Color(0xFFDCE7FF),
-                    Color(0xFFC9D8F6),
-                  ],
-          ),
-        ),
-        child: const SizedBox.expand(),
+  Widget _buildBackdrop(double dpr) => buildOverlayDesktopBackdropLayer(
+        dpr: dpr,
+        backdrop: backdrop,
+        popupLeft: popupLeft,
+        popupTop: popupTop,
+        isDarkGlass: isDarkGlass,
       );
-    }
-    return ClipRect(
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          Positioned(
-            left: b.overlayOriginX / dpr - left,
-            top: b.overlayOriginY / dpr - top,
-            width: b.overlayWidth / dpr,
-            height: b.overlayHeight / dpr,
-            child: Texture(
-              textureId: b.overlayTextureId,
-              filterQuality: FilterQuality.medium,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
 
   @override
   Widget build(BuildContext context) {

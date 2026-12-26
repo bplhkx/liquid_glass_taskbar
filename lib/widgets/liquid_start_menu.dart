@@ -170,6 +170,7 @@ class LiquidStartMenu extends StatefulWidget {
     this.updatePending = false,
     this.autoFocusSearch = true,
     this.size = StartMenuSize.compact,
+    this.tuning,
     super.key,
   });
 
@@ -180,6 +181,10 @@ class LiquidStartMenu extends StatefulWidget {
   /// Selectable Start Menu size preset; drives panel dimensions, grid column
   /// count and the global icon / typography / spacing scale.
   final StartMenuSize size;
+
+  /// Taskbar glass tuning; when present, in-panel context menus reuse the
+  /// taskbar's exact Liquid Glass optics ([LiquidTaskbarMaterialGlass]).
+  final GlassTuningConfig? tuning;
 
   final bool isDarkGlass;
   final LiquidGlassSettings? glassSettings;
@@ -2567,6 +2572,17 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
   }) {
     final menu = _contextMenu!;
     final s = _s;
+    final transition = LiquidPopupTransitionScope.maybeOf(context);
+    final double? menuPopupLeft = transition?.popupLeft == null
+        ? null
+        : transition!.popupLeft! + menu.position.dx;
+    final double? menuPopupTop = transition?.popupTop == null
+        ? null
+        : transition!.popupTop! + menu.position.dy;
+    final menuWidth = 190.0 * s;
+    // 31px rows (*scale) + 5px vertical padding top/bottom, matching the
+    // _StartContextMenuRow metrics below so the glass plate fits 1:1.
+    final menuHeight = (menu.actions.length * 31.0 + 10.0) * s;
     return Positioned.fill(
       child: Stack(
         children: <Widget>[
@@ -2580,11 +2596,18 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
           Positioned(
             left: menu.position.dx,
             top: menu.position.dy,
-            width: 190 * s,
+            width: menuWidth,
             child: _StartGlassSurface(
               isDark: isDark,
               radius: 15 * s,
               blurSigma: 18.0,
+              glassWidth: menuWidth,
+              glassHeight: menuHeight,
+              glassSettings:
+                  (widget.tuning ?? const GlassTuningConfig()).toBarSettings(),
+              backdrop: transition?.backdrop,
+              popupLeft: menuPopupLeft,
+              popupTop: menuPopupTop,
               child: Padding(
                 padding: EdgeInsets.symmetric(
                   vertical: 5 * s,
@@ -4009,15 +4032,72 @@ class _StartGlassSurface extends StatelessWidget {
     required this.radius,
     required this.child,
     this.blurSigma = 18.0,
+    this.glassWidth,
+    this.glassHeight,
+    this.glassSettings,
+    this.backdrop,
+    this.popupLeft,
+    this.popupTop,
   });
 
   final bool isDark;
   final double radius;
   final double blurSigma;
+
+  /// When provided together with [glassWidth]/[glassHeight], the surface
+  /// renders with [LiquidPopupGlassPlate] using the taskbar's Liquid Glass
+  /// optics ([glassSettings]) over the captured desktop snapshot — identical
+  /// to the taskbar capsule / Control Center material.
+  final double? glassWidth;
+  final double? glassHeight;
+  final LiquidGlassSettings? glassSettings;
+  final BackdropInfo? backdrop;
+  final double? popupLeft;
+  final double? popupTop;
   final Widget child;
 
   @override
   Widget build(BuildContext context) {
+    final gs = glassSettings;
+    final gw = glassWidth;
+    final gh = glassHeight;
+    if (gs != null && gw != null && gh != null) {
+      return DecoratedBox(
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(radius),
+          boxShadow: <BoxShadow>[
+            BoxShadow(
+              color: Colors.black.withValues(alpha: isDark ? 0.46 : 0.24),
+              blurRadius: radius * 1.9,
+              spreadRadius: 0.5,
+              offset: Offset(0, radius * 0.52),
+            ),
+          ],
+        ),
+        child: SizedBox(
+          width: gw,
+          height: gh,
+          child: Stack(
+            fit: StackFit.expand,
+            children: <Widget>[
+              LiquidPopupGlassPlate(
+                width: gw,
+                height: gh,
+                radius: radius,
+                isDarkGlass: isDark,
+                glassSettings: gs,
+                backdrop: backdrop,
+                popupLeft: popupLeft,
+                popupTop: popupTop,
+                rimAlphaDark: 0.28,
+                rimWidth: 0.9,
+              ),
+              child,
+            ],
+          ),
+        ),
+      );
+    }
     final shape = RoundedSuperellipseBorder(
       borderRadius: BorderRadius.circular(radius),
     );

@@ -102,6 +102,7 @@ struct ClashControllerConfigInfo {
   bool override_set = false;         // true when a manual override is saved
   std::string effective_controller;  // endpoint currently in effect
   bool auto_detected = false;        // effective endpoint came from auto-detect
+  std::string auto_detected_controller;  // auto-detected endpoint ignoring override
 };
 
 // Result of saving + probing a manual controller configuration.

@@ -9053,6 +9053,8 @@ flutter::EncodableMap TaskbarShell::QueryClashControllerConfig() {
       flutter::EncodableValue(info.effective_controller);
   res[flutter::EncodableValue("autoDetected")] =
       flutter::EncodableValue(info.auto_detected);
+  res[flutter::EncodableValue("autoDetectedController")] =
+      flutter::EncodableValue(info.auto_detected_controller);
   return res;
 }
 

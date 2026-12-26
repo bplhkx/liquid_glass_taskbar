@@ -205,11 +205,23 @@ class _LiquidControlCenterState extends State<LiquidControlCenter> {
           const ClashControllerConfig();
     } catch (_) {}
     if (!mounted) return;
-    _clashControllerCtrl.text = cfg.overrideSet
-        ? cfg.controller
-        : (cfg.effectiveController.isNotEmpty
-            ? cfg.effectiveController
-            : '');
+    // Prefer the auto-detected controller address when the saved manual
+    // override is empty or differs (e.g. FlClash's mixed port 7890 was
+    // entered instead of the external controller 9090), so the field always
+    // shows the working controller and "保存并连接" writes it back.
+    final autoAddr = cfg.autoDetectedController;
+    final savedAddr = cfg.controller;
+    final preferAuto = autoAddr.isNotEmpty &&
+        (!cfg.overrideSet || savedAddr.isEmpty || savedAddr != autoAddr);
+    if (preferAuto) {
+      _clashControllerCtrl.text = autoAddr;
+    } else if (cfg.overrideSet) {
+      _clashControllerCtrl.text = savedAddr;
+    } else if (cfg.effectiveController.isNotEmpty) {
+      _clashControllerCtrl.text = cfg.effectiveController;
+    } else {
+      _clashControllerCtrl.text = autoAddr;
+    }
     _clashSecretCtrl.text = cfg.secret;
     setState(() {
       _clashControllerConfig = cfg;

@@ -125,8 +125,11 @@ class _LiquidTaskbarContextMenuState extends State<LiquidTaskbarContextMenu> {
     final accent =
         widget.isDarkGlass ? const Color(0xFF60A5FA) : const Color(0xFF0A84FF);
     const destructiveColor = Color(0xFFFF453A);
-    final layerSettings =
-        widget.glassSettings ?? widget.tuning.toPopoverSettings();
+    // Use the taskbar's own Liquid Glass optics (same analytic refraction,
+    // chromatic dispersion, specular rim & dark tint as the taskbar capsule /
+    // Control Center) instead of a grey frosted-gradient card, so right-click
+    // menus look unmistakably like the taskbar.
+    final layerSettings = widget.tuning.toBarSettings();
 
     final interactiveBody = SizedBox(
       width: baseWidth,
@@ -180,7 +183,6 @@ class _LiquidTaskbarContextMenuState extends State<LiquidTaskbarContextMenu> {
       alignment: Alignment.bottomCenter,
       rimAlphaLight: 0.42,
       rimWidth: 0.85,
-      frostedGlass: true,
       child: GlassGlow(
         clipper: ShapeBorderClipper(
           shape: LiquidRoundedSuperellipse(

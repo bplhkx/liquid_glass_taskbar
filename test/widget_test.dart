@@ -19,6 +19,7 @@ import 'package:liquid_glass_taskbar/widgets/liquid_control_center.dart';
 import 'package:liquid_glass_taskbar/widgets/liquid_everything_search.dart';
 import 'package:liquid_glass_taskbar/widgets/liquid_popup_surface.dart';
 import 'package:liquid_glass_taskbar/widgets/liquid_start_menu.dart';
+import 'package:liquid_glass_taskbar/widgets/liquid_taskbar_lens_indicator.dart';
 import 'package:liquid_glass_taskbar/widgets/liquid_taskbar_tab_strip.dart';
 import 'package:liquid_glass_taskbar/widgets/liquid_tray_overflow.dart';
 import 'package:liquid_glass_taskbar/widgets/liquid_volume_popup.dart';
@@ -299,6 +300,105 @@ void main() {
     await tester.pump(const Duration(milliseconds: 800));
   });
 
+  testWidgets(
+      'LiquidTaskbarTabStrip parks the selection lens on the Start icon while the Start Menu is open and only moves when hovering another icon',
+      (WidgetTester tester) async {
+    final windows = <AppWindowItem>[
+      AppWindowItem(
+        hwnd: 101,
+        title: 'Edge Browser',
+        isActive: true,
+        isMinimized: false,
+        iconPng: Uint8List(0),
+      ),
+    ];
+    const config = GlassTuningConfig(iconSize: 24.0, iconSpacing: 6.0);
+    final slotW = config.slotWidth;
+
+    Widget buildStrip(bool startMenuOpen) {
+      return LiquidGlassWidgets.wrap(
+        adaptiveQuality: false,
+        respectSystemAccessibility: false,
+        theme: const GlassThemeData.ios27(brightness: Brightness.light),
+        child: MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: 600,
+                height: 58,
+                child: AdaptiveLiquidGlassLayer(
+                  quality: GlassQuality.premium,
+                  settings: config.toBarSettings(),
+                  child: LiquidTaskbarTabStrip(
+                    windows: windows,
+                    isDarkGlass: false,
+                    tuning: config,
+                    startMenuOpen: startMenuOpen,
+                    onSystemShortcut: (_, _) {},
+                    onActivateOrMinimizeWindow: (_) {},
+                    onLaunchNewInstance: (_) {},
+                    onShowWindowContextMenu: (_, _) {},
+                    onStartSecondaryTap: (_) {},
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    LiquidTaskbarLensIndicator readIndicator() => tester
+        .widget<LiquidTaskbarLensIndicator>(
+            find.byType(LiquidTaskbarLensIndicator));
+
+    // Closed Start Menu at rest: the active-app pill is drawn by the resting
+    // selection layer and the hover lens itself stays hidden.
+    await tester.pumpWidget(buildStrip(false));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(const Duration(milliseconds: 900));
+    expect(readIndicator().visibility, lessThan(0.05));
+
+    // Open Start Menu without hovering: lens parks on the Start icon (slot 0)
+    // and stays clearly visible there.
+    await tester.pumpWidget(buildStrip(true));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(const Duration(milliseconds: 900));
+    final parked = readIndicator();
+    expect(parked.visibility, greaterThan(0.3));
+    expect(parked.pillRect.center.dx, lessThan(slotW * 1.2));
+
+    // Hovering another taskbar icon moves the lens there...
+    final stripBox = tester.getRect(find.byType(LiquidTaskbarTabStrip));
+    final trackLeft = stripBox.center.dx - ((3 * slotW + 8.0) / 2.0);
+    final appCenter = Offset(
+      trackLeft + 4.0 + 2 * slotW + slotW / 2.0,
+      stripBox.center.dy,
+    );
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(
+      location: Offset(stripBox.left - 30, stripBox.center.dy),
+    );
+    await tester.pump();
+    await mouse.moveTo(appCenter);
+    await tester.pump(const Duration(milliseconds: 120));
+    await tester.pump(const Duration(milliseconds: 700));
+    final hoveredAppCenter = readIndicator().pillRect.center.dx;
+    expect(hoveredAppCenter, greaterThan(parked.pillRect.center.dx + slotW));
+
+    // ...and leaving the strip returns it to the Start icon while the Start
+    // Menu is still open (not to the previously active app window).
+    await mouse.moveTo(Offset(stripBox.left - 30, stripBox.center.dy));
+    await tester.pump(const Duration(milliseconds: 120));
+    await tester.pump(const Duration(milliseconds: 900));
+    final backOnStart = readIndicator();
+    expect(backOnStart.visibility, greaterThan(0.3));
+    expect(backOnStart.pillRect.center.dx, lessThan(hoveredAppCenter - slotW));
+    await mouse.removePointer();
+  });
+
   test('GlassTuningConfig JSON round-trip and presets preserve values', () {
     const custom = GlassTuningConfig(
       autoWidth: false,
@@ -472,6 +572,20 @@ void main() {
     expect(find.text('开机自动启动'), findsOneWidget);
     expect(find.text('使用计划任务启动'), findsOneWidget);
     expect(find.text('以管理员权限静默自启'), findsOneWidget);
+
+    // Start Menu size page uses the same preset cards + info card language
+    // as the other pages and drops redundant copy.
+    await tester.tap(find.text('开始菜单尺寸').first);
+    await tester.pumpAndSettle();
+    expect(find.text('面板尺寸与图标比例'), findsOneWidget);
+    expect(find.text('尺寸档位'), findsOneWidget);
+    expect(find.text('当前规格'), findsOneWidget);
+    expect(find.text('面板尺寸'), findsOneWidget);
+    expect(find.text('圆角'), findsOneWidget);
+    expect(find.text('图标与网格'), findsOneWidget);
+    expect(find.text('文件夹与索引'), findsOneWidget);
+    expect(find.text('紧凑 / 标准 / 大 / 特大'), findsNothing);
+    expect(find.text('不同尺寸会同步调整面板大小、图标尺寸、列数与间距'), findsNothing);
   });
 
   testWidgets(
@@ -2013,10 +2127,11 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // Taskbar / pinned-icon right-click menus render a real frosted Liquid
-    // Glass surface (backdrop blur + captured desktop layer + rim highlight).
-    expect(find.byType(BackdropFilter), findsWidgets);
-    expect(find.byType(LiquidFrostedGlassSurface), findsOneWidget);
+    // Taskbar / pinned-icon right-click menus render the exact same
+    // LiquidPopupGlassPlate material (and optics) as the taskbar capsule and
+    // Control Center instead of a grey frosted card.
+    expect(find.byType(LiquidPopupGlassPlate), findsOneWidget);
+    expect(find.byType(LiquidFrostedGlassSurface), findsNothing);
 
     final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
     await mouse.addPointer(
@@ -3580,8 +3695,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('从开始菜单取消固定'), findsOneWidget);
     expect(find.text('打开文件位置'), findsOneWidget);
-    // In-panel context menu is a real frosted glass surface (backdrop blur).
-    expect(find.byType(BackdropFilter), findsWidgets);
+    // In-panel context menu uses the same LiquidPopupGlassPlate liquid glass
+    // as the taskbar / Control Center.
+    expect(find.byType(LiquidPopupGlassPlate), findsWidgets);
     await tester.tap(find.text('打开文件位置'));
     await tester.pumpAndSettle();
     expect(located.single.name, 'Alpha');
@@ -4117,6 +4233,17 @@ void main() {
     var clearedCount = 0;
     var refreshCount = 0;
     final focusRequests = <bool>[];
+
+    final cfg = ClashControllerConfig.fromMap(<Object?, Object?>{
+      'controller': '127.0.0.1:7890',
+      'secret': 'abc',
+      'overrideSet': true,
+      'effectiveController': '127.0.0.1:7890',
+      'autoDetected': false,
+      'autoDetectedController': '127.0.0.1:9090',
+    });
+    expect(cfg.controller, '127.0.0.1:7890');
+    expect(cfg.autoDetectedController, '127.0.0.1:9090');
 
     const fileState = ClashPanelState(
       connected: true,

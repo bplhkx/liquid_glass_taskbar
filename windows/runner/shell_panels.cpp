@@ -2708,6 +2708,12 @@ bool TrySwitchModeViaProxyHotkey(const ClashHotkeyConfig& hotkey_cfg,
   return true;
 }
 
+// Implemented below in the external-controller REST section (WinHTTP). These
+// let the proxy mode follow the real Clash runtime instead of relying only on
+// optional global hotkeys + cached prefs.
+bool QueryClashModeViaController(std::string* out_mode);
+bool SetClashModeViaController(const std::string& mode);
+
 void QueryClashProxyMode(const ClashHotkeyConfig& hotkey_cfg,
                          bool* out_connected,
                          std::string* out_mode) {
@@ -2721,6 +2727,18 @@ void QueryClashProxyMode(const ClashHotkeyConfig& hotkey_cfg,
   if (client.kind == ProxyClientKind::kNone) {
     return;
   }
+
+  // First ask the external controller (REST GET /configs): it is the ground
+  // truth for the running core and works even when FlClash/Verge global
+  // hotkeys are unbound.
+  std::string controller_mode;
+  if (QueryClashModeViaController(&controller_mode) &&
+      !controller_mode.empty()) {
+    if (out_connected) *out_connected = true;
+    if (out_mode) *out_mode = std::move(controller_mode);
+    return;
+  }
+
   if (out_connected) *out_connected = true;
 
   if (client.kind == ProxyClientKind::kClashVerge) {
@@ -2795,6 +2813,12 @@ bool SetClashProxyMode(const ClashHotkeyConfig& clash_hotkeys,
   if (mode != "rule" && mode != "global" && mode != "direct") {
     return false;
   }
+  // Preferred path: external controller REST PATCH /configs {mode}. Works with
+  // FlClash / Clash Verge Rev even when no global hotkey is registered.
+  if (SetClashModeViaController(mode)) {
+    return true;
+  }
+  // Legacy fallback: simulate the configured global hotkey + verify prefs.
   return TrySwitchModeViaProxyHotkey(clash_hotkeys, mode);
 }
 
@@ -3605,7 +3629,8 @@ ClashControllerProbe ProbeClashController(const std::string& controller,
 }
 
 ClashControllerEndpoint ResolveClashController(
-    const DetectedProxyClient& client) {
+    const DetectedProxyClient& client,
+    bool allow_override = true) {
   ClashControllerEndpoint ep{};
   auto assign = [&ep](const std::string& controller, const std::string& secret) {
     const std::string base = NormalizeControllerBaseUrl(controller);
@@ -3615,12 +3640,14 @@ ClashControllerEndpoint ResolveClashController(
   };
 
   // 0) Explicit manual override saved from the proxy panel takes priority.
-  const ClashControllerOverride override_cfg = ReadClashControllerOverride();
-  if (override_cfg.set) {
-    assign(override_cfg.controller.empty() ? "127.0.0.1:9090"
-                                           : override_cfg.controller,
-           override_cfg.secret);
-    if (ep.valid()) return ep;
+  if (allow_override) {
+    const ClashControllerOverride override_cfg = ReadClashControllerOverride();
+    if (override_cfg.set) {
+      assign(override_cfg.controller.empty() ? "127.0.0.1:9090"
+                                             : override_cfg.controller,
+             override_cfg.secret);
+      if (ep.valid()) return ep;
+    }
   }
 
   if (!client.flclash_prefs.external_controller.empty()) {
@@ -3655,6 +3682,82 @@ ClashControllerEndpoint ResolveClashController(
     }
   }
   return ep;
+}
+
+// Ordered list of controller endpoints to try: the saved manual override
+// first, then the auto-detected controller from FlClash / Clash Verge configs.
+// A stale or mistyped override (for example FlClash's mixed-port 7890 instead
+// of the external controller 9090) therefore can never take proxy control
+// offline as long as the real controller is discoverable.
+std::vector<ClashControllerEndpoint> ControllerEndpointsToTry(
+    const DetectedProxyClient& client) {
+  std::vector<ClashControllerEndpoint> eps;
+  auto add = [&eps](const ClashControllerEndpoint& ep) {
+    if (!ep.valid()) return;
+    const std::string norm = NormalizeControllerBaseUrl(ep.base_url);
+    for (const ClashControllerEndpoint& existing : eps) {
+      if (NormalizeControllerBaseUrl(existing.base_url) == norm &&
+          existing.secret == ep.secret) {
+        return;
+      }
+    }
+    eps.push_back(ep);
+  };
+  add(ResolveClashController(client));
+  add(ResolveClashController(client, /*allow_override=*/false));
+  return eps;
+}
+
+bool QueryClashModeAtEndpoint(const ClashControllerEndpoint& ep,
+                              std::string* out_mode) {
+  if (out_mode) out_mode->clear();
+  if (!ep.valid()) return false;
+  HttpClientResponse resp;
+  if (!HttpRequestLocal(ep.base_url, "GET", "/configs", ep.secret, "", &resp) ||
+      resp.status != 200) {
+    return false;
+  }
+  lg_json::Value root;
+  if (!lg_json::Parse(resp.body, &root) || !root.IsObject()) return false;
+  std::string mode;
+  if (!root.GetString("mode", &mode) || mode.empty()) return false;
+  if (out_mode) *out_mode = mode;
+  return true;
+}
+
+bool QueryClashModeViaController(std::string* out_mode) {
+  if (out_mode) out_mode->clear();
+  const DetectedProxyClient client = DetectActiveProxyClient();
+  if (client.kind == ProxyClientKind::kNone) return false;
+  for (const ClashControllerEndpoint& ep : ControllerEndpointsToTry(client)) {
+    if (QueryClashModeAtEndpoint(ep, out_mode)) return true;
+  }
+  return false;
+}
+
+bool SetClashModeViaController(const std::string& mode) {
+  if (mode != "rule" && mode != "global" && mode != "direct") return false;
+  const DetectedProxyClient client = DetectActiveProxyClient();
+  if (client.kind == ProxyClientKind::kNone) return false;
+  lg_json::Value body = lg_json::Value::Object();
+  body.Set("mode", lg_json::Value::String(mode));
+  const std::string payload = lg_json::Serialize(body);
+  for (const ClashControllerEndpoint& ep : ControllerEndpointsToTry(client)) {
+    HttpClientResponse resp;
+    if (!HttpRequestLocal(ep.base_url, "PATCH", "/configs", ep.secret, payload,
+                          &resp)) {
+      continue;
+    }
+    if (resp.status < 200 || resp.status >= 300) continue;
+    // Confirm the core really switched (guards against silently ignored
+    // writes) on the same endpoint before declaring success.
+    std::string now_mode;
+    if (!QueryClashModeAtEndpoint(ep, &now_mode) || now_mode.empty()) {
+      return true;
+    }
+    if (now_mode == mode) return true;
+  }
+  return false;
 }
 
 void ParseTrafficJson(const std::string& json_text, ClashTrafficInfo* out) {
@@ -3806,26 +3909,33 @@ ClashPanelSnapshot QueryClashPanelSnapshot(const ClashHotkeyConfig& hotkeys) {
   }
   ParseTrafficJson(subscription_info_json, &snap.traffic);
 
-  // 1) Preferred: live Clash external controller REST API.
-  const ClashControllerEndpoint ep = ResolveClashController(client);
+  // 1) Preferred: live Clash external controller REST API (manual override
+  // first, then the auto-detected controller if the override fails).
+  const std::vector<ClashControllerEndpoint> eps =
+      ControllerEndpointsToTry(client);
   snap.controller_configured = ReadClashControllerOverride().set;
   snap.controller_address =
-      ep.valid() ? DisplayControllerAddress(ep.base_url) : std::string();
-  if (ep.valid()) {
+      !eps.empty() ? DisplayControllerAddress(eps.front().base_url)
+                   : std::string();
+  for (const ClashControllerEndpoint& ep : eps) {
     HttpClientResponse version_resp;
-    if (HttpRequestLocal(ep.base_url, "GET", "/version", ep.secret, "",
-                         &version_resp) &&
-        version_resp.status == 200) {
-      HttpClientResponse proxies_resp;
-      if (HttpRequestLocal(ep.base_url, "GET", "/proxies", ep.secret, "",
-                           &proxies_resp) &&
-          proxies_resp.status == 200) {
-        if (ParseControllerProxies(proxies_resp.body, &snap.groups)) {
-          snap.controller_available = true;
-          snap.can_switch_nodes = true;
-          snap.status_message = "controller";
-        }
-      }
+    if (!HttpRequestLocal(ep.base_url, "GET", "/version", ep.secret, "",
+                          &version_resp) ||
+        version_resp.status != 200) {
+      continue;
+    }
+    HttpClientResponse proxies_resp;
+    if (!HttpRequestLocal(ep.base_url, "GET", "/proxies", ep.secret, "",
+                          &proxies_resp) ||
+        proxies_resp.status != 200) {
+      continue;
+    }
+    if (ParseControllerProxies(proxies_resp.body, &snap.groups)) {
+      snap.controller_available = true;
+      snap.can_switch_nodes = true;
+      snap.status_message = "controller";
+      snap.controller_address = DisplayControllerAddress(ep.base_url);
+      break;
     }
   }
 
@@ -3870,15 +3980,16 @@ bool SetClashProxyNode(const std::string& group, const std::string& node) {
   const DetectedProxyClient client = DetectActiveProxyClient();
   if (client.kind == ProxyClientKind::kNone) return false;
 
-  // 1) Live switch through the Clash external controller.
-  const ClashControllerEndpoint ep = ResolveClashController(client);
-  if (ep.valid()) {
-    lg_json::Value body = lg_json::Value::Object();
-    body.Set("name", lg_json::Value::String(node));
-    const std::string path = "/proxies/" + PercentEncodePathSegment(group);
+  // 1) Live switch through the Clash external controller (override, then
+  // auto-detected controller).
+  lg_json::Value body = lg_json::Value::Object();
+  body.Set("name", lg_json::Value::String(node));
+  const std::string payload = lg_json::Serialize(body);
+  const std::string path = "/proxies/" + PercentEncodePathSegment(group);
+  for (const ClashControllerEndpoint& ep : ControllerEndpointsToTry(client)) {
     HttpClientResponse resp;
-    if (HttpRequestLocal(ep.base_url, "PUT", path, ep.secret,
-                         lg_json::Serialize(body), &resp) &&
+    if (HttpRequestLocal(ep.base_url, "PUT", path, ep.secret, payload,
+                         &resp) &&
         resp.status >= 200 && resp.status < 300) {
       return true;
     }
@@ -3916,6 +4027,11 @@ ClashControllerConfigInfo QueryClashControllerConfig() {
     info.effective_controller = DisplayControllerAddress(ep.base_url);
     info.auto_detected = !ov.set;
   }
+  const ClashControllerEndpoint auto_ep =
+      ResolveClashController(client, /*allow_override=*/false);
+  if (auto_ep.valid()) {
+    info.auto_detected_controller = DisplayControllerAddress(auto_ep.base_url);
+  }
   return info;
 }
 
@@ -3937,12 +4053,37 @@ ClashControllerTestResult SaveClashControllerConfig(
     res.message = "invalid_address";
     return res;
   }
-  if (!WriteClashControllerOverride(controller, secret)) {
+  // Probe the entered endpoint first. A frequent mistake is typing FlClash's
+  // mixed-port (e.g. 7890) instead of its external controller (9090); if the
+  // entered address is unreachable but the auto-detected controller accepts
+  // the same secret, silently save the working auto-detected endpoint so
+  // node/mode control actually works.
+  std::string save_controller = controller;
+  ClashControllerProbe probe = ProbeClashController(controller, secret);
+  if (!probe.reachable && !secret.empty()) {
+    const DetectedProxyClient client = DetectActiveProxyClient();
+    const ClashControllerEndpoint auto_ep =
+        ResolveClashController(client, /*allow_override=*/false);
+    if (auto_ep.valid()) {
+      const std::string auto_addr = DisplayControllerAddress(auto_ep.base_url);
+      const std::string entered_norm = NormalizeControllerBaseUrl(
+          controller.empty() ? "127.0.0.1:9090" : controller);
+      if (!auto_addr.empty() &&
+          NormalizeControllerBaseUrl(auto_addr) != entered_norm) {
+        const ClashControllerProbe auto_probe =
+            ProbeClashController(auto_addr, secret);
+        if (auto_probe.reachable) {
+          save_controller = auto_addr;
+          probe = auto_probe;
+        }
+      }
+    }
+  }
+  if (!WriteClashControllerOverride(save_controller, secret)) {
     res.saved = false;
     res.message = "write_failed";
     return res;
   }
-  const ClashControllerProbe probe = ProbeClashController(controller, secret);
   res.saved = true;
   res.reachable = probe.reachable;
   res.version = probe.version;

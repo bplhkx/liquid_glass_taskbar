@@ -72,7 +72,7 @@ const List<_SidebarGroup> _kSidebarGroups = [
       _SidebarEntry(
         section: _SettingsSection.startMenuSize,
         title: '开始菜单尺寸',
-        subtitle: '紧凑 / 标准 / 大 / 特大',
+        subtitle: '面板尺寸与图标比例',
       ),
     ],
   ),
@@ -1163,22 +1163,52 @@ class _LiquidGlassSettingsAppState extends State<LiquidGlassSettingsApp> {
   ) {
     final spec = StartMenuLayoutSpec.of(_config.startMenuSize);
     return [
-      _SectionTitle('开始菜单尺寸', subFg),
+      _SectionTitle('尺寸档位', subFg),
       const SizedBox(height: 10),
-      _GlassSurfaceCard(
-        isDark: isDark,
-        children: [
-          _StartMenuSizeRow(
-            value: _config.startMenuSize,
-            isDark: isDark,
-            fg: fg,
-            subFg: subFg,
-            onChanged: (size) => _updateConfig(
-              _config.copyWith(startMenuSize: size),
-              immediate: true,
-            ),
-          ),
-        ],
+      LayoutBuilder(
+        builder: (context, constraints) {
+          final sizes = StartMenuSize.values;
+          Widget card(int index) => _StartMenuSizeCard(
+                spec: StartMenuLayoutSpec.of(sizes[index]),
+                selected: _config.startMenuSize == sizes[index],
+                isDark: isDark,
+                fg: fg,
+                subFg: subFg,
+                onTap: () => _updateConfig(
+                  _config.copyWith(startMenuSize: sizes[index]),
+                  immediate: true,
+                ),
+              );
+          if (constraints.maxWidth >= 520) {
+            return Row(
+              children: [
+                for (var i = 0; i < sizes.length; i++) ...[
+                  if (i > 0) const SizedBox(width: 10),
+                  Expanded(child: card(i)),
+                ],
+              ],
+            );
+          }
+          return Column(
+            children: [
+              Row(
+                children: [
+                  Expanded(child: card(0)),
+                  const SizedBox(width: 10),
+                  Expanded(child: card(1)),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(child: card(2)),
+                  const SizedBox(width: 10),
+                  Expanded(child: card(3)),
+                ],
+              ),
+            ],
+          );
+        },
       ),
       const SizedBox(height: 22),
       _SectionTitle('当前规格', subFg),
@@ -1188,8 +1218,15 @@ class _LiquidGlassSettingsAppState extends State<LiquidGlassSettingsApp> {
         children: [
           _SpecRow(
             title: '面板尺寸',
-            value:
-                '${spec.width.round()} × ${spec.height.round()} px · 圆角 ${spec.radius.round()}',
+            value: '${spec.width.round()} × ${spec.height.round()} px',
+            isDark: isDark,
+            fg: fg,
+            subFg: subFg,
+          ),
+          _CardDivider(isDark: isDark),
+          _SpecRow(
+            title: '圆角',
+            value: '${spec.radius.round()} px',
             isDark: isDark,
             fg: fg,
             subFg: subFg,
@@ -1198,7 +1235,16 @@ class _LiquidGlassSettingsAppState extends State<LiquidGlassSettingsApp> {
           _SpecRow(
             title: '图标与网格',
             value:
-                '图标 ×${spec.scale.toStringAsFixed(2)} · ${spec.columns} 列 · 文件夹 ${spec.folderColumns} 列 · 字母索引 ${spec.letterColumns} 列',
+                '图标 ×${spec.scale.toStringAsFixed(2)} · ${spec.columns} 列',
+            isDark: isDark,
+            fg: fg,
+            subFg: subFg,
+          ),
+          _CardDivider(isDark: isDark),
+          _SpecRow(
+            title: '文件夹与索引',
+            value:
+                '文件夹 ${spec.folderColumns} 列 · 字母索引 ${spec.letterColumns} 列',
             isDark: isDark,
             fg: fg,
             subFg: subFg,
@@ -2438,131 +2484,45 @@ class _SpecRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 11),
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          SizedBox(
-            width: 92,
+          Expanded(
             child: Text(
               title,
               style: TextStyle(
                 color: fg,
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Text(
-              value,
-              textAlign: TextAlign.right,
-              style: TextStyle(
-                color: subFg.withValues(alpha: 0.88),
-                fontSize: 11.5,
-                height: 1.35,
+                fontSize: 14,
                 fontWeight: FontWeight.w500,
               ),
             ),
           ),
-        ],
-      ),
-    );
-  }
-}
-
-class _StartMenuSizeRow extends StatelessWidget {
-  const _StartMenuSizeRow({
-    required this.value,
-    required this.isDark,
-    required this.fg,
-    required this.subFg,
-    required this.onChanged,
-  });
-
-  final StartMenuSize value;
-  final bool isDark;
-  final Color fg;
-  final Color subFg;
-  final ValueChanged<StartMenuSize> onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    const accent = Color(0xFF0A84FF);
-    final spec = StartMenuLayoutSpec.of(value);
-    final pillBase = isDark ? Colors.white : const Color(0xFF0F172A);
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 10),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  '开始菜单尺寸',
-                  style: TextStyle(
-                    color: fg,
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-              Text(
-                spec.summary,
-                style: TextStyle(
-                  color: subFg.withValues(alpha: 0.85),
-                  fontSize: 11,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 4),
+          const SizedBox(width: 14),
           Text(
-            '不同尺寸会同步调整面板大小、图标尺寸、列数与间距',
+            value,
+            textAlign: TextAlign.right,
             style: TextStyle(
-              color: subFg.withValues(alpha: 0.78),
-              fontSize: 11.5,
-              height: 1.3,
+              color: subFg,
+              fontSize: 12.5,
+              fontWeight: FontWeight.w500,
             ),
           ),
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              for (final size in StartMenuSize.values) ...[
-                Expanded(
-                  child: _StartMenuSizeOption(
-                    spec: StartMenuLayoutSpec.of(size),
-                    selected: size == value,
-                    isDark: isDark,
-                    fg: fg,
-                    subFg: subFg,
-                    accent: accent,
-                    pillBase: pillBase,
-                    onTap: () => onChanged(size),
-                  ),
-                ),
-                if (size != StartMenuSize.values.last) const SizedBox(width: 6),
-              ],
-            ],
-          ),
         ],
       ),
     );
   }
 }
 
-class _StartMenuSizeOption extends StatefulWidget {
-  const _StartMenuSizeOption({
+/// Size preset card styled after [_PresetGlassCard] (same 18px rounded glass
+/// card, blue selected border, check badge and typography) with a compact
+/// proportional grid preview instead of a colour swatch.
+class _StartMenuSizeCard extends StatefulWidget {
+  const _StartMenuSizeCard({
     required this.spec,
     required this.selected,
     required this.isDark,
     required this.fg,
     required this.subFg,
-    required this.accent,
-    required this.pillBase,
     required this.onTap,
   });
 
@@ -2571,80 +2531,100 @@ class _StartMenuSizeOption extends StatefulWidget {
   final bool isDark;
   final Color fg;
   final Color subFg;
-  final Color accent;
-  final Color pillBase;
   final VoidCallback onTap;
 
   @override
-  State<_StartMenuSizeOption> createState() => _StartMenuSizeOptionState();
+  State<_StartMenuSizeCard> createState() => _StartMenuSizeCardState();
 }
 
-class _StartMenuSizeOptionState extends State<_StartMenuSizeOption> {
+class _StartMenuSizeCardState extends State<_StartMenuSizeCard> {
   bool _hovered = false;
 
   @override
   Widget build(BuildContext context) {
+    const accent = Color(0xFF0A84FF);
     final selected = widget.selected;
-    final bg = selected
-        ? widget.accent.withValues(alpha: widget.isDark ? 0.24 : 0.14)
-        : widget.pillBase.withValues(alpha: _hovered ? 0.12 : 0.06);
-    final border = selected
-        ? widget.accent.withValues(alpha: 0.55)
-        : widget.pillBase.withValues(alpha: 0.12);
-    final labelColor = selected ? (widget.isDark ? Color(0xFF93C5FD) : widget.accent) : widget.fg;
-    // Mini proportional preview of the panel grid layout.
-    final previewScale = (widget.spec.width / 900.0).clamp(0.42, 1.0);
-    final cols = widget.spec.columns;
+    final borderColor = selected
+        ? accent
+        : (widget.isDark
+            ? Colors.white.withValues(alpha: _hovered ? 0.24 : 0.12)
+            : Colors.white.withValues(alpha: _hovered ? 0.96 : 0.80));
+    final fillColor = widget.isDark
+        ? const Color(0xFF141B2B).withValues(alpha: _hovered ? 0.74 : 0.60)
+        : Colors.white.withValues(alpha: _hovered ? 0.84 : 0.68);
+    final dotSize = (2.2 + (widget.spec.scale - 1.0) * 2.6).clamp(2.2, 3.8);
+
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
       child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
         onTap: widget.onTap,
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 130),
+          duration: const Duration(milliseconds: 160),
           curve: Curves.easeOutCubic,
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 7),
+          height: 102,
+          padding: const EdgeInsets.all(13),
           decoration: BoxDecoration(
-            color: bg,
-            borderRadius: BorderRadius.circular(11),
-            border: Border.all(color: border, width: selected ? 1.1 : 0.8),
+            color: fillColor,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(
+              color: borderColor,
+              width: selected ? 1.8 : 1.0,
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: selected
+                    ? accent.withValues(alpha: 0.18)
+                    : Colors.black
+                        .withValues(alpha: widget.isDark ? 0.20 : 0.04),
+                blurRadius: 16,
+                offset: const Offset(0, 6),
+              ),
+            ],
           ),
           child: Column(
-            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              SizedBox(
-                height: 26,
-                child: Center(
-                  child: Container(
-                    width: 40 * previewScale + 8,
-                    height: 26 * previewScale + 6,
-                    padding: const EdgeInsets.all(2.5),
+              Row(
+                children: [
+                  Container(
+                    width: 42,
+                    height: 24,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 4,
+                      vertical: 3,
+                    ),
                     decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(5),
+                      color: widget.isDark
+                          ? Colors.white
+                              .withValues(alpha: selected ? 0.10 : 0.06)
+                          : Colors.white
+                              .withValues(alpha: selected ? 0.72 : 0.50),
+                      borderRadius: BorderRadius.circular(7),
                       border: Border.all(
-                        color: widget.pillBase.withValues(alpha: 0.22),
+                        color: selected
+                            ? accent.withValues(alpha: 0.55)
+                            : widget.subFg.withValues(alpha: 0.28),
                         width: 0.9,
                       ),
                     ),
                     child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
                       children: [
                         for (var r = 0; r < 2; r++)
                           Expanded(
                             child: Row(
-                              mainAxisAlignment: MainAxisAlignment.center,
+                              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                               children: [
-                                for (var c = 0; c < cols; c++)
+                                for (var c = 0; c < widget.spec.columns; c++)
                                   Container(
-                                    width: 3.2,
-                                    height: 3.2,
-                                    margin: const EdgeInsets.all(0.7),
+                                    width: dotSize,
+                                    height: dotSize,
                                     decoration: BoxDecoration(
                                       color: selected
-                                          ? widget.accent
-                                          : widget.subFg.withValues(alpha: 0.6),
+                                          ? accent
+                                          : widget.subFg
+                                              .withValues(alpha: 0.62),
                                       borderRadius: BorderRadius.circular(1),
                                     ),
                                   ),
@@ -2654,24 +2634,37 @@ class _StartMenuSizeOptionState extends State<_StartMenuSizeOption> {
                       ],
                     ),
                   ),
-                ),
+                  const Spacer(),
+                  if (selected)
+                    const Icon(
+                      Icons.check_circle_rounded,
+                      size: 16,
+                      color: accent,
+                    ),
+                ],
               ),
-              const SizedBox(height: 5),
+              const SizedBox(height: 10),
               Text(
                 widget.spec.label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  color: labelColor,
-                  fontSize: 12,
-                  fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
+                  color: widget.fg,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
                 ),
               ),
-              const SizedBox(height: 1),
-              Text(
-                '${widget.spec.columns} 列',
-                style: TextStyle(
-                  color: widget.subFg.withValues(alpha: 0.85),
-                  fontSize: 10,
-                  fontWeight: FontWeight.w500,
+              const SizedBox(height: 4),
+              Expanded(
+                child: Text(
+                  '${widget.spec.width.round()} × ${widget.spec.height.round()} · ${widget.spec.columns} 列',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: widget.subFg,
+                    fontSize: 12,
+                    height: 1.32,
+                  ),
                 ),
               ),
             ],
@@ -2681,7 +2674,6 @@ class _StartMenuSizeOptionState extends State<_StartMenuSizeOption> {
     );
   }
 }
-
 class _PresetGlassCard extends StatefulWidget {
   const _PresetGlassCard({
     required this.preset,

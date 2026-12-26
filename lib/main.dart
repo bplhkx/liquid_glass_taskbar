@@ -2609,9 +2609,9 @@ class _TaskbarShellPageState extends State<TaskbarShellPage>
           key: ValueKey(overlay.id),
           isDarkGlass: isDark,
           tuning: widget.tuning,
-          // Frosted popover optics so right-click menus get a clearly visible
-          // Gaussian blur + glass tint (bar settings are tuned for the thin taskbar).
-          glassSettings: widget.tuning.toPopoverSettings(),
+          // Same Liquid Glass optics (refraction / rim / tint) as the taskbar
+          // capsule and Control Center so right-click menus match them.
+          glassSettings: widget.tuning.toBarSettings(),
           menuWidth: overlay.baseWidth,
           targetWidth: overlay.width,
           targetHeight: overlay.height,
@@ -2788,6 +2788,7 @@ class _TaskbarShellPageState extends State<TaskbarShellPage>
           pinnedWindows: _windows,
           isLoading: _startMenuLoading,
           size: widget.tuning.startMenuSize,
+          tuning: widget.tuning,
           updatePending: _systemStatus.updatePending,
           iconAtlasTextureId: _overlayBackdrop.iconAtlasTextureId,
           iconAtlasCols: _overlayBackdrop.iconAtlasCols,
@@ -3138,12 +3139,18 @@ class _TaskbarShellPageState extends State<TaskbarShellPage>
           )
         : null;
 
-    return ValueListenableBuilder<double>(
-      valueListenable: _trayReservedWidth,
-      builder: (context, trayReserve, _) => LiquidTaskbarTabStrip(
-        windows: _windows,
-        isDarkGlass: isDark,
-        tuning: widget.tuning,
+    return ValueListenableBuilder<int>(
+      valueListenable: _overlayRevision,
+      builder: (context, _, _) {
+        final startMenuOpen =
+            _isOverlayLogicallyOpen(_OverlayKind.startMenu);
+        return ValueListenableBuilder<double>(
+          valueListenable: _trayReservedWidth,
+          builder: (context, trayReserve, _) => LiquidTaskbarTabStrip(
+            windows: _windows,
+            isDarkGlass: isDark,
+            tuning: widget.tuning,
+            startMenuOpen: startMenuOpen,
         barHeightOverride: effectiveBarHeight,
         leftSafeInset: leftSafeInset,
         rightSafeInset: trayReserve,
@@ -3219,7 +3226,9 @@ class _TaskbarShellPageState extends State<TaskbarShellPage>
             NativeBridge.instance.closeWindow(hwnd);
           }
         },
-      ),
+          ),
+        );
+      },
     );
   }
 

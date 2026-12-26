@@ -121,5 +121,6 @@ assets/                                 图片与图标资源
 ## 仓库说明
 
 - 编译产物（`/build/`、`/dist/`）与本地开发缓存已在 [.gitignore](.gitignore) 中忽略。
-- 控制中心代理模式切换支持全局快捷键触发 Clash Verge Rev，同时提供代理模式子面板：开启外部控制器（`external-controller` + `secret`）时通过本地 REST 接口实时读取节点、流量并切换节点；未开启时对 FlClash 回退读取本地配置与数据库（仅本机回环访问，不联网）。
+- 控制中心代理模式切换优先通过外部控制器 REST 接口（`GET/PATCH /configs`）完成「规则 / 全局 / 直连」切换并读取真实模式；手动覆盖地址不可用时会自动回退到自动检测到的控制器（FlClash 外部控制器默认 `127.0.0.1:9090`，`7890` 是混合代理端口而非控制器端口），控制器连接页也会优先填入可用地址并在保存时自动纠正。代理模式子面板通过本地 REST 实时读取流量、分组与节点并切换节点；未开启时对 FlClash 回退读取本地配置与数据库（仅本机回环访问，不联网）。
+- 任务栏图标右键菜单、开始菜单固定项右键菜单与控制中心 / 任务栏胶囊统一使用 `LiquidPopupGlassPlate` + 任务栏 `toBarSettings()` 液态玻璃材质；开始菜单打开期间任务栏选中透镜固定在 Windows 开始图标上，只有鼠标指向其他图标时才移动，移开后回到开始图标。
 - 本地固定布局与配置存放于 `%LOCALAPPDATA%\LiquidGlassTaskbar`：`pinned_apps.json`（任务栏固定）、`start_pinned_apps.json`（开始菜单固定与文件夹布局）、`config.json`、`clash_controller.json`（可选：手动配置的 Clash 外部控制器地址与密钥，删除或清除后回退自动检测）。
