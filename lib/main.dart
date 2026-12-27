@@ -481,6 +481,11 @@ class _TaskbarShellPageState extends State<TaskbarShellPage>
   late SystemStatus _systemStatus = widget.initialSystemStatus;
   late ControlCenterState _controlState = widget.initialControlCenterState;
   ClashPanelState _clashPanelState = const ClashPanelState();
+  final Set<String> _hiddenRecentAppIds = <String>{};
+  List<String> _clashPinnedGroups = const <String>[];
+  Map<String, List<String>> _clashPinnedNodes =
+      const <String, List<String>>{};
+  bool _clashDualColumnNodes = false;
   late StartMenuData _startMenuData = widget.initialStartMenuData;
   bool _startMenuLoading = false;
   late List<TrayIconItem> _trayIcons = widget.initialTrayIcons;
@@ -2686,16 +2691,33 @@ class _TaskbarShellPageState extends State<TaskbarShellPage>
             }
           },
           onSelectClashMode: widget.tuning.enableClashHotkeyControl
-              ? (mode) {
+              ? (mode) async {
+                  final previousMode = _controlState.clashMode;
                   setState(() {
                     _controlState = _controlState.copyWith(
                       clashConnected: true,
                       clashMode: mode,
                     );
                   });
-                  if (widget.enableNativeBridge) {
-                    unawaited(NativeBridge.instance.setClashMode(mode));
-                  }
+                  if (!widget.enableNativeBridge) return;
+                  final ok = await NativeBridge.instance.setClashMode(mode);
+                  if (!mounted) return;
+                  // The native handler switches synchronously and reports the
+                  // real controller result; read back the live snapshot so the
+                  // UI never pretends the mode changed when FlClash rejected
+                  // or did not receive the request.
+                  await _refreshClashPanelState();
+                  if (!mounted) return;
+                  final actualMode = _clashPanelState.mode.trim().toLowerCase();
+                  setState(() {
+                    _controlState = _controlState.copyWith(
+                      clashConnected: _clashPanelState.connected ||
+                          _controlState.clashConnected,
+                      clashMode: actualMode.isNotEmpty
+                          ? actualMode
+                          : (ok ? mode : previousMode),
+                    );
+                  });
                 }
               : null,
           clashPanelState: _clashPanelState,
@@ -2720,6 +2742,18 @@ class _TaskbarShellPageState extends State<TaskbarShellPage>
           onGetClashControllerConfig: _getClashControllerConfig,
           onSaveClashController: _saveClashControllerConfig,
           onClearClashController: _clearClashControllerConfig,
+          pinnedClashGroups: _clashPinnedGroups,
+          onPinnedClashGroupsChanged: (next) {
+            setState(() => _clashPinnedGroups = next);
+          },
+          pinnedClashNodes: _clashPinnedNodes,
+          onPinnedClashNodesChanged: (next) {
+            setState(() => _clashPinnedNodes = next);
+          },
+          clashDualColumnNodes: _clashDualColumnNodes,
+          onClashDualColumnNodesChanged: (dual) {
+            setState(() => _clashDualColumnNodes = dual);
+          },
           onRequestOverlayFocus: (allow) {
             if (widget.enableNativeBridge) {
               unawaited(NativeBridge.instance.setOverlayFocus(allow));
@@ -2787,6 +2821,10 @@ class _TaskbarShellPageState extends State<TaskbarShellPage>
           isLoading: _startMenuLoading,
           size: widget.tuning.startMenuSize,
           tuning: widget.tuning,
+          hiddenRecentAppIds: _hiddenRecentAppIds,
+          onHideRecentApp: (app) {
+            setState(() => _hiddenRecentAppIds.add(app.effectiveId));
+          },
           updatePending: _systemStatus.updatePending,
           iconAtlasTextureId: _overlayBackdrop.iconAtlasTextureId,
           iconAtlasCols: _overlayBackdrop.iconAtlasCols,
@@ -3284,14 +3322,15 @@ class _TaskbarShellPageState extends State<TaskbarShellPage>
                   _handleVolumeScroll(delta, anchorX, viewportWidth),
             ),
           ),
-          _ShowDesktopButton(
-            isDarkGlass: isDark,
-            barHeight: effectiveBarHeight,
-            onTap: _toggleShowDesktop,
-            onHoverTooltip: (text, anchorX) =>
-                _tooltip.requestShow(text, anchorX, isDark),
-            onHideTooltip: _tooltip.hideImmediate,
-          ),
+          if (widget.tuning.showDesktopButton)
+            _ShowDesktopButton(
+              isDarkGlass: isDark,
+              barHeight: effectiveBarHeight,
+              onTap: _toggleShowDesktop,
+              onHoverTooltip: (text, anchorX) =>
+                  _tooltip.requestShow(text, anchorX, isDark),
+              onHideTooltip: _tooltip.hideImmediate,
+            ),
         ],
       ),
     );

@@ -1050,6 +1050,19 @@ class _LiquidGlassSettingsAppState extends State<LiquidGlassSettingsApp> {
           ),
           _CardDivider(isDark: isDark),
           _SwitchRow(
+            title: '显示桌面按钮',
+            subtitle: '在任务栏最右侧显示一键最小化或恢复所有窗口的按钮',
+            value: _config.showDesktopButton,
+            isDark: isDark,
+            fg: fg,
+            subFg: subFg,
+            onChanged: (v) => _updateConfig(
+              _config.copyWith(showDesktopButton: v),
+              immediate: true,
+            ),
+          ),
+          _CardDivider(isDark: isDark),
+          _SwitchRow(
             title: '锁定任务栏',
             subtitle: '防止误触拖动 Dock 栏',
             value: _config.lockTaskbar,

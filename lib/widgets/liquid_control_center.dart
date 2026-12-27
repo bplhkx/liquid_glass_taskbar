@@ -33,6 +33,12 @@ class LiquidControlCenter extends StatefulWidget {
     this.onGetClashControllerConfig,
     this.onSaveClashController,
     this.onClearClashController,
+    this.pinnedClashGroups = const <String>[],
+    this.onPinnedClashGroupsChanged,
+    this.pinnedClashNodes = const <String, List<String>>{},
+    this.onPinnedClashNodesChanged,
+    this.clashDualColumnNodes = false,
+    this.onClashDualColumnNodesChanged,
     this.onRequestOverlayFocus,
     this.glassSettings,
     this.targetWidth,
@@ -76,6 +82,19 @@ class LiquidControlCenter extends StatefulWidget {
   /// Clears the manual controller override (back to auto-detection).
   final Future<void> Function()? onClearClashController;
 
+  /// User-pinned proxy group order (most recently pinned first). Null keeps the
+  /// native FlClash config order untouched.
+  final List<String> pinnedClashGroups;
+  final ValueChanged<List<String>>? onPinnedClashGroupsChanged;
+
+  /// Per-group pinned node names (most recently pinned first).
+  final Map<String, List<String>> pinnedClashNodes;
+  final ValueChanged<Map<String, List<String>>>? onPinnedClashNodesChanged;
+
+  /// When true the proxy node list renders as a two-column grid.
+  final bool clashDualColumnNodes;
+  final ValueChanged<bool>? onClashDualColumnNodesChanged;
+
   /// Requests native overlay keyboard focus (`true`) while editing text fields
   /// inside the non-activating Control Center, and releases it afterwards.
   final ValueChanged<bool>? onRequestOverlayFocus;
@@ -103,6 +122,138 @@ class _LiquidControlCenterState extends State<LiquidControlCenter> {
   final ScrollController _clashNodeScroll = ScrollController();
   String? _selectedClashGroup;
   String? _pendingClashNode;
+  final GlobalKey _clashPanelRootKey = GlobalKey();
+  String? _clashMenuKind;
+  String? _clashMenuGroup;
+  String? _clashMenuNode;
+  Offset? _clashMenuLocal;
+
+  List<ClashProxyGroup> _orderedClashGroups(List<ClashProxyGroup> groups) {
+    final pins = widget.pinnedClashGroups;
+    if (pins.isEmpty || groups.length < 2) return groups;
+    final byName = <String, ClashProxyGroup>{
+      for (final group in groups) group.name: group,
+    };
+    final ordered = <ClashProxyGroup>[];
+    final seen = <String>{};
+    for (final name in pins) {
+      final group = byName[name];
+      if (group != null && seen.add(name)) ordered.add(group);
+    }
+    for (final group in groups) {
+      if (seen.add(group.name)) ordered.add(group);
+    }
+    return ordered;
+  }
+
+  List<ClashProxyNode> _orderedClashNodes(
+    String groupName,
+    List<ClashProxyNode> nodes,
+  ) {
+    final pins = widget.pinnedClashNodes[groupName];
+    if (pins == null || pins.isEmpty || nodes.length < 2) return nodes;
+    final byName = <String, ClashProxyNode>{
+      for (final node in nodes) node.name: node,
+    };
+    final ordered = <ClashProxyNode>[];
+    final seen = <String>{};
+    for (final name in pins) {
+      final node = byName[name];
+      if (node != null && seen.add(name)) ordered.add(node);
+    }
+    for (final node in nodes) {
+      if (seen.add(node.name)) ordered.add(node);
+    }
+    return ordered;
+  }
+
+  Offset _clashPanelLocalPosition(Offset globalPosition) {
+    final box = _clashPanelRootKey.currentContext?.findRenderObject();
+    if (box is RenderBox && box.hasSize) {
+      return box.globalToLocal(globalPosition);
+    }
+    return globalPosition;
+  }
+
+  Offset _clampClashMenuPosition(Offset local) {
+    final box = _clashPanelRootKey.currentContext?.findRenderObject();
+    final size = box is RenderBox && box.hasSize
+        ? box.size
+        : const Size(LiquidControlCenter.panelWidth,
+            LiquidControlCenter.panelHeight);
+    final maxX = (size.width - 126.0).clamp(4.0, 9999.0).toDouble();
+    final maxY = (size.height - 40.0).clamp(4.0, 9999.0).toDouble();
+    return Offset(local.dx.clamp(4.0, maxX).toDouble(),
+        local.dy.clamp(4.0, maxY).toDouble());
+  }
+
+  void _openClashGroupMenu(ClashProxyGroup group, Offset globalPosition) {
+    final local = _clampClashMenuPosition(
+      _clashPanelLocalPosition(globalPosition),
+    );
+    setState(() {
+      _clashMenuKind = 'group';
+      _clashMenuGroup = group.name;
+      _clashMenuNode = null;
+      _clashMenuLocal = local;
+    });
+  }
+
+  void _openClashNodeMenu(
+    String groupName,
+    String nodeName,
+    Offset globalPosition,
+  ) {
+    final local = _clampClashMenuPosition(
+      _clashPanelLocalPosition(globalPosition),
+    );
+    setState(() {
+      _clashMenuKind = 'node';
+      _clashMenuGroup = groupName;
+      _clashMenuNode = nodeName;
+      _clashMenuLocal = local;
+    });
+  }
+
+  void _closeClashMenu() {
+    if (_clashMenuKind == null) return;
+    setState(() {
+      _clashMenuKind = null;
+      _clashMenuGroup = null;
+      _clashMenuNode = null;
+      _clashMenuLocal = null;
+    });
+  }
+
+  void _togglePinnedClashGroup(String name) {
+    final next = <String>[
+      for (final pinned in widget.pinnedClashGroups)
+        if (pinned != name) pinned,
+    ];
+    if (!widget.pinnedClashGroups.contains(name)) {
+      next.insert(0, name);
+    }
+    widget.onPinnedClashGroupsChanged?.call(next);
+    _closeClashMenu();
+  }
+
+  void _togglePinnedClashNode(String groupName, String nodeName) {
+    final current = widget.pinnedClashNodes[groupName] ?? const <String>[];
+    final nextForGroup = <String>[
+      for (final pinned in current)
+        if (pinned != nodeName) pinned,
+    ];
+    if (!current.contains(nodeName)) {
+      nextForGroup.insert(0, nodeName);
+    }
+    final next = <String, List<String>>{
+      for (final entry in widget.pinnedClashNodes.entries)
+        if (entry.key != groupName) entry.key: entry.value,
+      if (nextForGroup.isNotEmpty) groupName: nextForGroup,
+    };
+    widget.onPinnedClashNodesChanged?.call(next);
+    _closeClashMenu();
+  }
 
   void _scrollClashNodesBy(double delta) {
     if (!_clashNodeScroll.hasClients) return;
@@ -816,7 +967,7 @@ class _LiquidControlCenterState extends State<LiquidControlCenter> {
     required Color accent,
   }) {
     final state = widget.clashPanelState;
-    final groups = state.groups;
+    final groups = _orderedClashGroups(state.groups);
     ClashProxyGroup? group;
     for (final g in groups) {
       if (g.name == _selectedClashGroup) {
@@ -858,7 +1009,18 @@ class _LiquidControlCenterState extends State<LiquidControlCenter> {
             accent: accent,
             onSelect: widget.onSelectClashMode!,
           ),
-        const SizedBox(width: 6),
+        const SizedBox(width: 5),
+        if (widget.onClashDualColumnNodesChanged != null)
+          _ClashLayoutToggleChip(
+            dual: widget.clashDualColumnNodes,
+            isDark: isDark,
+            fg: fg,
+            subFg: subFg,
+            accent: accent,
+            onTap: () => widget
+                .onClashDualColumnNodesChanged!(!widget.clashDualColumnNodes),
+          ),
+        const SizedBox(width: 4),
         _ClashIconButton(
           icon: Icons.key_rounded,
           fg: state.controllerAvailable
@@ -1077,6 +1239,7 @@ class _LiquidControlCenterState extends State<LiquidControlCenter> {
           ? _ClashGroupChipBar(
               groups: groups,
               selectedGroup: g.name,
+              pinnedGroups: widget.pinnedClashGroups,
               isDark: isDark,
               fg: fg,
               subFg: subFg,
@@ -1088,8 +1251,80 @@ class _LiquidControlCenterState extends State<LiquidControlCenter> {
                   _clashNodeScroll.jumpTo(_clashNodeScroll.position.minScrollExtent);
                 }
               },
+              onGroupSecondaryTapUp: _openClashGroupMenu,
             )
           : null;
+
+      final orderedNodes = _orderedClashNodes(g.name, g.nodes);
+      final pinnedNodes = widget.pinnedClashNodes[g.name] ?? const <String>[];
+      final dualColumn = widget.clashDualColumnNodes;
+
+      Widget buildNodeTile(ClashProxyNode node, int idx) {
+        final selected = node.name == selectedGroup || node.selected;
+        final pending = _pendingClashNode == '${g.name}::${node.name}';
+        final enabled = state.canSwitchNodes && _pendingClashNode == null;
+        final pinned = pinnedNodes.contains(node.name);
+        return LiquidBubbleItem(
+          id: 'clash_node_${g.name}_$idx',
+          borderRadius: 9.0,
+          enabled: enabled,
+          tintColor: selected ? accent.withValues(alpha: 0.18) : null,
+          onTap: enabled ? () => _selectClashNode(g.name, node.name) : null,
+          onSecondaryTapUp: (d) =>
+              _openClashNodeMenu(g.name, node.name, d.globalPosition),
+          child: Container(
+            height: 28,
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            decoration: BoxDecoration(
+              color: selected
+                  ? accent.withValues(alpha: isDark ? 0.18 : 0.11)
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(9),
+            ),
+            child: Row(
+              children: <Widget>[
+                Icon(
+                  selected ? Icons.check_circle_rounded : Icons.circle_outlined,
+                  size: 13,
+                  color: selected ? accent : subFg.withValues(alpha: 0.5),
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    node.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: fg,
+                      fontSize: dualColumn ? 11.2 : 11.8,
+                      fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                    ),
+                  ),
+                ),
+                if (pinned) ...<Widget>[
+                  const SizedBox(width: 3),
+                  Icon(
+                    Icons.push_pin_rounded,
+                    size: 10,
+                    color: accent.withValues(alpha: 0.85),
+                  ),
+                ],
+                if (pending) ...<Widget>[
+                  const SizedBox(width: 6),
+                  SizedBox(
+                    width: 12,
+                    height: 12,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 1.6,
+                      color: accent,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        );
+      }
 
       final nodeList = ClipRect(
         child: LiquidBubbleSurface(
@@ -1112,75 +1347,38 @@ class _LiquidControlCenterState extends State<LiquidControlCenter> {
                 controller: _clashNodeScroll,
                 physics: const ClampingScrollPhysics(),
                 padding: const EdgeInsets.fromLTRB(2, 3, 8, 8),
-                itemCount: g.nodes.length,
+                itemCount: dualColumn
+                    ? (orderedNodes.length + 1) ~/ 2
+                    : orderedNodes.length,
                 itemBuilder: (context, idx) {
-                  final node = g.nodes[idx];
-                  final selected = node.name == selectedGroup || node.selected;
-                  final pending = _pendingClashNode == '${g.name}::${node.name}';
-                  final enabled =
-                      state.canSwitchNodes && _pendingClashNode == null;
+                  if (!dualColumn) {
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 2),
+                      child: buildNodeTile(orderedNodes[idx], idx),
+                    );
+                  }
+                  final leftIdx = idx * 2;
+                  final rightIdx = leftIdx + 1;
                   return Padding(
                     padding: const EdgeInsets.only(bottom: 2),
-                    child: LiquidBubbleItem(
-                      id: 'clash_node_${g.name}_$idx',
-                      borderRadius: 9.0,
-                      enabled: enabled,
-                      tintColor:
-                          selected ? accent.withValues(alpha: 0.18) : null,
-                      onTap: enabled
-                          ? () {
-                              _selectClashNode(g.name, node.name);
-                            }
-                          : null,
-                      child: Container(
-                        height: 28,
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
-                        decoration: BoxDecoration(
-                          color: selected
-                              ? accent.withValues(alpha: isDark ? 0.18 : 0.11)
-                              : Colors.transparent,
-                          borderRadius: BorderRadius.circular(9),
+                    child: Row(
+                      children: <Widget>[
+                        Expanded(
+                          child: buildNodeTile(
+                            orderedNodes[leftIdx],
+                            leftIdx,
+                          ),
                         ),
-                        child: Row(
-                          children: <Widget>[
-                            Icon(
-                              selected
-                                  ? Icons.check_circle_rounded
-                                  : Icons.circle_outlined,
-                              size: 13,
-                              color: selected
-                                  ? accent
-                                  : subFg.withValues(alpha: 0.5),
-                            ),
-                            const SizedBox(width: 7),
-                            Expanded(
-                              child: Text(
-                                node.name,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: fg,
-                                  fontSize: 11.8,
-                                  fontWeight: selected
-                                      ? FontWeight.w600
-                                      : FontWeight.w400,
-                                ),
-                              ),
-                            ),
-                            if (pending) ...<Widget>[
-                              const SizedBox(width: 6),
-                              SizedBox(
-                                width: 12,
-                                height: 12,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 1.6,
-                                  color: accent,
-                                ),
-                              ),
-                            ],
-                          ],
+                        const SizedBox(width: 5),
+                        Expanded(
+                          child: rightIdx < orderedNodes.length
+                              ? buildNodeTile(
+                                  orderedNodes[rightIdx],
+                                  rightIdx,
+                                )
+                              : const SizedBox.shrink(),
                         ),
-                      ),
+                      ],
                     ),
                   );
                 },
@@ -1240,13 +1438,125 @@ class _LiquidControlCenterState extends State<LiquidControlCenter> {
       );
     }
 
-    return Column(
+    final content = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         header,
         const SizedBox(height: 6),
         Expanded(child: body),
       ],
+    );
+    return Stack(
+      key: _clashPanelRootKey,
+      fit: StackFit.expand,
+      children: <Widget>[
+        content,
+        if (_clashMenuKind != null && _clashMenuLocal != null) ...[
+          Positioned.fill(
+            child: GestureDetector(
+              behavior: HitTestBehavior.translucent,
+              onTap: _closeClashMenu,
+              onSecondaryTap: _closeClashMenu,
+            ),
+          ),
+          Positioned(
+            left: _clashMenuLocal!.dx,
+            top: _clashMenuLocal!.dy,
+            child: _buildClashContextMenu(
+              isDark: isDark,
+              fg: fg,
+              subFg: subFg,
+              accent: accent,
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildClashContextMenu({
+    required bool isDark,
+    required Color fg,
+    required Color subFg,
+    required Color accent,
+  }) {
+    final isGroup = _clashMenuKind == 'group';
+    final groupName = _clashMenuGroup ?? '';
+    final nodeName = _clashMenuNode ?? '';
+    final pinned = isGroup
+        ? widget.pinnedClashGroups.contains(groupName)
+        : (widget.pinnedClashNodes[groupName] ?? const <String>[])
+            .contains(nodeName);
+    final label = pinned
+        ? '取消置顶'
+        : (isGroup ? '置顶分组' : '置顶节点');
+    return Container(
+      width: 122,
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+        color: isDark
+            ? const Color(0xFF1B212C).withValues(alpha: 0.96)
+            : Colors.white.withValues(alpha: 0.96),
+        borderRadius: BorderRadius.circular(11),
+        border: Border.all(
+          color: isDark
+              ? Colors.white.withValues(alpha: 0.16)
+              : const Color(0xFF0F172A).withValues(alpha: 0.12),
+          width: 0.8,
+        ),
+        boxShadow: <BoxShadow>[
+          BoxShadow(
+            color: Colors.black.withValues(alpha: isDark ? 0.36 : 0.18),
+            blurRadius: 16,
+            offset: const Offset(0, 6),
+          ),
+        ],
+      ),
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () {
+            if (isGroup) {
+              _togglePinnedClashGroup(groupName);
+            } else {
+              _togglePinnedClashNode(groupName, nodeName);
+            }
+          },
+          child: Container(
+            height: 28,
+            padding: const EdgeInsets.symmetric(horizontal: 7),
+            decoration: BoxDecoration(
+              color: accent.withValues(alpha: isDark ? 0.14 : 0.09),
+              borderRadius: BorderRadius.circular(7.5),
+            ),
+            child: Row(
+              children: <Widget>[
+                Icon(
+                  pinned
+                      ? Icons.push_pin_outlined
+                      : Icons.vertical_align_top_rounded,
+                  size: 13,
+                  color: accent,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: fg,
+                      fontSize: 11.2,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 
@@ -2081,6 +2391,74 @@ class _ClashIconButtonState extends State<_ClashIconButton> {
   }
 }
 
+class _ClashLayoutToggleChip extends StatelessWidget {
+  const _ClashLayoutToggleChip({
+    required this.dual,
+    required this.isDark,
+    required this.fg,
+    required this.subFg,
+    required this.accent,
+    required this.onTap,
+  });
+
+  final bool dual;
+  final bool isDark;
+  final Color fg;
+  final Color subFg;
+  final Color accent;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 120),
+          height: 22,
+          padding: const EdgeInsets.symmetric(horizontal: 6),
+          decoration: BoxDecoration(
+            color: dual
+                ? accent.withValues(alpha: isDark ? 0.30 : 0.17)
+                : (isDark
+                    ? Colors.white.withValues(alpha: 0.08)
+                    : const Color(0xFF0F172A).withValues(alpha: 0.06)),
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(
+              color: dual
+                  ? accent.withValues(alpha: 0.55)
+                  : Colors.transparent,
+              width: 0.7,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Icon(
+                dual ? Icons.grid_view_rounded : Icons.view_list_rounded,
+                size: 11.5,
+                color: dual ? accent : subFg,
+              ),
+              const SizedBox(width: 3),
+              Text(
+                dual ? '双列' : '单列',
+                style: TextStyle(
+                  color: dual ? fg : subFg,
+                  fontSize: 9.8,
+                  fontWeight: dual ? FontWeight.w700 : FontWeight.w500,
+                  height: 1.0,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _ClashMiniModePills extends StatelessWidget {
   const _ClashMiniModePills({
     required this.mode,
@@ -2157,20 +2535,24 @@ class _ClashGroupChip extends StatelessWidget {
   const _ClashGroupChip({
     required this.label,
     required this.active,
+    required this.pinned,
     required this.isDark,
     required this.fg,
     required this.subFg,
     required this.accent,
     required this.onTap,
+    this.onSecondaryTapUp,
   });
 
   final String label;
   final bool active;
+  final bool pinned;
   final bool isDark;
   final Color fg;
   final Color subFg;
   final Color accent;
   final VoidCallback onTap;
+  final GestureTapUpCallback? onSecondaryTapUp;
 
   @override
   Widget build(BuildContext context) {
@@ -2179,6 +2561,7 @@ class _ClashGroupChip extends StatelessWidget {
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: onTap,
+        onSecondaryTapUp: onSecondaryTapUp,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 140),
           padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
@@ -2199,15 +2582,28 @@ class _ClashGroupChip extends StatelessWidget {
               width: 0.7,
             ),
           ),
-          child: Text(
-            label,
-            maxLines: 1,
-            style: TextStyle(
-              color: active ? fg : subFg,
-              fontSize: 10.6,
-              fontWeight: active ? FontWeight.w700 : FontWeight.w500,
-              height: 1.1,
-            ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              if (pinned) ...<Widget>[
+                Icon(
+                  Icons.push_pin_rounded,
+                  size: 9.5,
+                  color: active ? accent : subFg,
+                ),
+                const SizedBox(width: 3),
+              ],
+              Text(
+                label,
+                maxLines: 1,
+                style: TextStyle(
+                  color: active ? fg : subFg,
+                  fontSize: 10.6,
+                  fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                  height: 1.1,
+                ),
+              ),
+            ],
           ),
         ),
       ),
@@ -2237,20 +2633,25 @@ class _ClashGroupChipBar extends StatefulWidget {
   const _ClashGroupChipBar({
     required this.groups,
     required this.selectedGroup,
+    this.pinnedGroups = const <String>[],
     required this.isDark,
     required this.fg,
     required this.subFg,
     required this.accent,
     required this.onSelect,
+    this.onGroupSecondaryTapUp,
   });
 
   final List<ClashProxyGroup> groups;
   final String selectedGroup;
+  final List<String> pinnedGroups;
   final bool isDark;
   final Color fg;
   final Color subFg;
   final Color accent;
   final ValueChanged<String> onSelect;
+  final void Function(ClashProxyGroup group, Offset globalPosition)?
+      onGroupSecondaryTapUp;
 
   @override
   State<_ClashGroupChipBar> createState() => _ClashGroupChipBarState();
@@ -2405,11 +2806,18 @@ class _ClashGroupChipBarState extends State<_ClashGroupChipBar> {
                       return _ClashGroupChip(
                         label: grp.name,
                         active: active,
+                        pinned: widget.pinnedGroups.contains(grp.name),
                         isDark: widget.isDark,
                         fg: widget.fg,
                         subFg: widget.subFg,
                         accent: widget.accent,
                         onTap: () => widget.onSelect(grp.name),
+                        onSecondaryTapUp: widget.onGroupSecondaryTapUp == null
+                            ? null
+                            : (d) => widget.onGroupSecondaryTapUp!(
+                                  grp,
+                                  d.globalPosition,
+                                ),
                       );
                     },
                   ),

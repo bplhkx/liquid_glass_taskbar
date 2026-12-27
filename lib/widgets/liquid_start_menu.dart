@@ -172,6 +172,8 @@ class LiquidStartMenu extends StatefulWidget {
     this.autoFocusSearch = true,
     this.size = StartMenuSize.compact,
     this.tuning,
+    this.hiddenRecentAppIds = const <String>{},
+    this.onHideRecentApp,
     super.key,
   });
 
@@ -217,6 +219,8 @@ class LiquidStartMenu extends StatefulWidget {
   final ValueChanged<List<StartPinnedEntry>>? onUpdatePinnedLayout;
   final VoidCallback? onRefreshApps;
   final ValueChanged<String> onPowerAction;
+  final Set<String> hiddenRecentAppIds;
+  final ValueChanged<StartMenuAppItem>? onHideRecentApp;
   final VoidCallback onDismiss;
   final bool isLoading;
   final bool updatePending;
@@ -606,6 +610,7 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
     StartMenuAppItem app, {
     required bool startPinned,
     bool inFolder = false,
+    bool hideableRecent = false,
     StartPinnedFolder? folder,
   }) {
     final actions = <_StartMenuAction>[
@@ -689,6 +694,18 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
           onTap: () {
             _dismissContextMenu();
             widget.onOpenAppLocation!(app);
+          },
+        ),
+      );
+    }
+    if (hideableRecent && widget.onHideRecentApp != null) {
+      actions.add(
+        _StartMenuAction(
+          icon: Icons.visibility_off_outlined,
+          label: '隐藏',
+          onTap: () {
+            _dismissContextMenu();
+            widget.onHideRecentApp!(app);
           },
         ),
       );
@@ -1284,10 +1301,15 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
   }
 
   List<StartMenuAppItem> get _recentInstalledApps {
+    bool visible(StartMenuAppItem a) =>
+        a.hasLaunchTarget &&
+        !a.isAuxiliary &&
+        !widget.hiddenRecentAppIds.contains(a.effectiveId);
+    final limit = _spec.recentColumns * 2;
     if (widget.data.revision > 0 || widget.data.recentApps.isNotEmpty) {
       return widget.data.recentApps
-          .where((a) => a.hasLaunchTarget && !a.isAuxiliary)
-          .take(4)
+          .where(visible)
+          .take(limit)
           .toList(growable: false);
     }
     if (widget.data.apps.isEmpty) return const [];
@@ -1314,7 +1336,7 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
     final candidates = widget.data.apps
         .where(
           (a) =>
-              a.hasLaunchTarget &&
+              visible(a) &&
               !isSystemBinary(a) &&
               isWithin30Days(a.installedTime),
         )
@@ -1354,7 +1376,7 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
       if (folderKey.isNotEmpty) seenFolders.add(folderKey);
 
       result.add(app);
-      if (result.length >= 4) break;
+      if (result.length >= limit) break;
     }
     return result;
   }
@@ -3025,57 +3047,32 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
     required Color fg,
     required Color subFg,
   }) {
-    final row1 = items.take(2).toList(growable: false);
-    final row2 = items.skip(2).take(2).toList(growable: false);
     final s = _s;
+    final columns = _spec.recentColumns;
+    final rows = <List<StartMenuAppItem>>[];
+    for (var i = 0; i < items.length; i += columns) {
+      rows.add(items.sublist(i, math.min(i + columns, items.length)));
+    }
 
-    Widget buildRow(List<StartMenuAppItem> pair, int rowOffset) {
-      return Row(
-        children: [
-          Expanded(
-            child: _RecentAppTile(
-              id: 'recent_${pair[0].effectiveId}_$rowOffset',
-              name: pair[0].name,
-              subtitle: _formatInstallSubtitle(pair[0].installedTime),
-              isDark: isDark,
-              fg: fg,
-              subFg: subFg,
-              scale: s,
-              icon: _buildStartAppIcon(pair[0], 26 * s, fg),
-              onTap: () => _launchStartApp(pair[0]),
-              onSecondaryTapUp: (d) => _openContextMenuAt(
-                d.globalPosition,
-                _appMenuActions(
-                  pair[0],
-                  startPinned: _isStartPinnedApp(pair[0]),
-                ),
-              ),
-            ),
+    Widget buildTile(StartMenuAppItem app, int index) {
+      return _RecentAppTile(
+        id: 'recent_${app.effectiveId}_$index',
+        name: app.name,
+        subtitle: _formatInstallSubtitle(app.installedTime),
+        isDark: isDark,
+        fg: fg,
+        subFg: subFg,
+        scale: s,
+        icon: _buildStartAppIcon(app, 26 * s, fg),
+        onTap: () => _launchStartApp(app),
+        onSecondaryTapUp: (d) => _openContextMenuAt(
+          d.globalPosition,
+          _appMenuActions(
+            app,
+            startPinned: _isStartPinnedApp(app),
+            hideableRecent: true,
           ),
-          SizedBox(width: 8 * s),
-          Expanded(
-            child: pair.length > 1
-                ? _RecentAppTile(
-                    id: 'recent_${pair[1].effectiveId}_${rowOffset + 1}',
-                    name: pair[1].name,
-                    subtitle: _formatInstallSubtitle(pair[1].installedTime),
-                    isDark: isDark,
-                    fg: fg,
-                    subFg: subFg,
-                    scale: s,
-                    icon: _buildStartAppIcon(pair[1], 26 * s, fg),
-                    onTap: () => _launchStartApp(pair[1]),
-                    onSecondaryTapUp: (d) => _openContextMenuAt(
-                      d.globalPosition,
-                      _appMenuActions(
-                        pair[1],
-                        startPinned: _isStartPinnedApp(pair[1]),
-                      ),
-                    ),
-                  )
-                : const SizedBox.shrink(),
-          ),
-        ],
+        ),
       );
     }
 
@@ -3101,10 +3098,20 @@ class _LiquidStartMenuState extends State<LiquidStartMenu> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              if (row1.isNotEmpty) buildRow(row1, 0),
-              if (row2.isNotEmpty) ...[
-                SizedBox(height: 6 * s),
-                buildRow(row2, 2),
+              for (var r = 0; r < rows.length; r++) ...[
+                if (r > 0) SizedBox(height: 6 * s),
+                Row(
+                  children: [
+                    for (var c = 0; c < columns; c++) ...[
+                      if (c > 0) SizedBox(width: 8 * s),
+                      Expanded(
+                        child: c < rows[r].length
+                            ? buildTile(rows[r][c], r * columns + c)
+                            : const SizedBox.shrink(),
+                      ),
+                    ],
+                  ],
+                ),
               ],
             ],
           ),

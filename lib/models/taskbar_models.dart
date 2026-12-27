@@ -48,6 +48,7 @@ class StartMenuLayoutSpec {
     required this.columns,
     required this.folderColumns,
     required this.letterColumns,
+    required this.recentColumns,
     required this.gridAspect,
     required this.folderAspect,
   });
@@ -63,6 +64,7 @@ class StartMenuLayoutSpec {
   final int columns;
   final int folderColumns;
   final int letterColumns;
+  final int recentColumns;
   final double gridAspect;
   final double folderAspect;
 
@@ -79,6 +81,7 @@ class StartMenuLayoutSpec {
     columns: 5,
     folderColumns: 4,
     letterColumns: 7,
+    recentColumns: 2,
     gridAspect: 1.04,
     folderAspect: 0.92,
   );
@@ -89,12 +92,13 @@ class StartMenuLayoutSpec {
     width: 668,
     height: 600,
     radius: 28,
-    scale: 1.22,
-    columns: 5,
-    folderColumns: 4,
+    scale: 1.10,
+    columns: 6,
+    folderColumns: 5,
     letterColumns: 8,
-    gridAspect: 1.04,
-    folderAspect: 0.92,
+    recentColumns: 2,
+    gridAspect: 1.0,
+    folderAspect: 0.95,
   );
 
   static const StartMenuLayoutSpec large = StartMenuLayoutSpec(
@@ -103,12 +107,13 @@ class StartMenuLayoutSpec {
     width: 820,
     height: 720,
     radius: 32,
-    scale: 1.46,
-    columns: 6,
-    folderColumns: 5,
-    letterColumns: 9,
-    gridAspect: 0.98,
-    folderAspect: 0.95,
+    scale: 1.20,
+    columns: 7,
+    folderColumns: 6,
+    letterColumns: 10,
+    recentColumns: 4,
+    gridAspect: 0.94,
+    folderAspect: 0.98,
   );
 
   static const StartMenuLayoutSpec extraLarge = StartMenuLayoutSpec(
@@ -117,12 +122,13 @@ class StartMenuLayoutSpec {
     width: 900,
     height: 800,
     radius: 34,
-    scale: 1.60,
-    columns: 7,
-    folderColumns: 5,
-    letterColumns: 10,
-    gridAspect: 0.85,
-    folderAspect: 0.90,
+    scale: 1.30,
+    columns: 8,
+    folderColumns: 7,
+    letterColumns: 12,
+    recentColumns: 4,
+    gridAspect: 0.86,
+    folderAspect: 1.0,
   );
 
   static StartMenuLayoutSpec of(StartMenuSize size) => switch (size) {
@@ -1410,6 +1416,7 @@ class GlassTuningConfig {
     // Basic layout parameters
     this.autoWidth = true,
     this.dockOnMaximize = true,
+    this.showDesktopButton = true,
     this.lockTaskbar = false,
     this.capsuleWidth = 1180.0,
     this.capsuleHeight = 58.0,
@@ -1452,6 +1459,7 @@ class GlassTuningConfig {
   // Basic layout
   final bool autoWidth;
   final bool dockOnMaximize;
+  final bool showDesktopButton;
   final bool lockTaskbar;
   final double capsuleWidth;
   final double capsuleHeight;
@@ -1498,6 +1506,7 @@ class GlassTuningConfig {
   GlassTuningConfig copyWith({
     bool? autoWidth,
     bool? dockOnMaximize,
+    bool? showDesktopButton,
     bool? lockTaskbar,
     double? capsuleWidth,
     double? capsuleHeight,
@@ -1536,6 +1545,7 @@ class GlassTuningConfig {
     return GlassTuningConfig(
       autoWidth: autoWidth ?? this.autoWidth,
       dockOnMaximize: dockOnMaximize ?? this.dockOnMaximize,
+      showDesktopButton: showDesktopButton ?? this.showDesktopButton,
       lockTaskbar: lockTaskbar ?? this.lockTaskbar,
       capsuleWidth: capsuleWidth ?? this.capsuleWidth,
       capsuleHeight: capsuleHeight ?? this.capsuleHeight,
@@ -1635,6 +1645,7 @@ class GlassTuningConfig {
   Map<String, dynamic> toJson() => {
         'autoWidth': autoWidth,
         'dockOnMaximize': dockOnMaximize,
+        'showDesktopButton': showDesktopButton,
         'lockTaskbar': lockTaskbar,
         'capsuleWidth': capsuleWidth,
         'capsuleHeight': capsuleHeight,
@@ -1690,6 +1701,7 @@ class GlassTuningConfig {
     return GlassTuningConfig(
       autoWidth: readBool('autoWidth', true),
       dockOnMaximize: readBool('dockOnMaximize', true),
+      showDesktopButton: readBool('showDesktopButton', true),
       lockTaskbar: readBool('lockTaskbar', false),
       capsuleWidth: readDouble('capsuleWidth', 1180.0, 680.0, 2400.0),
       capsuleHeight: readDouble('capsuleHeight', 58.0, 48.0, 74.0),

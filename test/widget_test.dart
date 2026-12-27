@@ -4339,15 +4339,21 @@ void main() {
 
     await pumpMenu(StartMenuSize.standard);
     expect(tester.getSize(find.byType(LiquidStartMenu)), const Size(668, 600));
-    expect(columnsOfGrid(), 5);
+    expect(columnsOfGrid(), 6);
 
     await pumpMenu(StartMenuSize.large);
     expect(tester.getSize(find.byType(LiquidStartMenu)), const Size(820, 720));
-    expect(columnsOfGrid(), 6);
+    expect(columnsOfGrid(), 7);
 
     await pumpMenu(StartMenuSize.extraLarge);
     expect(tester.getSize(find.byType(LiquidStartMenu)), const Size(900, 800));
-    expect(columnsOfGrid(), 7);
+    expect(columnsOfGrid(), 8);
+
+    // Larger presets adapt density and layout instead of merely scaling a
+    // single fixed 5-column grid up to fill the bigger panel.
+    expect(StartMenuLayoutSpec.of(StartMenuSize.compact).recentColumns, 2);
+    expect(StartMenuLayoutSpec.of(StartMenuSize.large).recentColumns, 4);
+    expect(StartMenuLayoutSpec.of(StartMenuSize.extraLarge).scale, 1.30);
 
     // Model defaults to the new larger standard size and persists round-trip.
     expect(const GlassTuningConfig().startMenuSize, StartMenuSize.standard);
@@ -4360,7 +4366,7 @@ void main() {
     expect(StartMenuSize.fromWire('bogus'), StartMenuSize.standard);
     expect(StartMenuLayoutSpec.of(StartMenuSize.standard).width, 668);
     expect(
-      StartMenuLayoutSpec.of(StartMenuSize.extraLarge).columns, 7,
+      StartMenuLayoutSpec.of(StartMenuSize.extraLarge).columns, 8,
     );
   });
 
@@ -4583,5 +4589,361 @@ void main() {
     expect(last.sy, closeTo(1.0, 1e-6));
     expect(last.dy, closeTo(0.0, 1e-6));
     expect(last.opacity, closeTo(1.0, 1e-6));
+  });
+
+  testWidgets('Large Start Menu uses a 4-column Recent grid with up to 8 items',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final recents = <StartMenuAppItem>[
+      for (var i = 0; i < 8; i++)
+        StartMenuAppItem(
+          id: 'recent-$i',
+          name: 'Recent $i',
+          shortcutPath: 'C:\\Start\\Recent$i.lnk',
+          targetPath: 'C:\\Apps\\recent$i.exe',
+          groupKey: 'R',
+          installedTime: nowSec - i * 600,
+        ),
+    ];
+
+    await tester.pumpWidget(
+      LiquidGlassWidgets.wrap(
+        adaptiveQuality: false,
+        respectSystemAccessibility: false,
+        theme: const GlassThemeData.ios27(brightness: Brightness.dark),
+        child: MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: LiquidStartMenu(
+                isDarkGlass: true,
+                size: StartMenuSize.extraLarge,
+                data: StartMenuData(
+                  userName: 'Dev',
+                  revision: 1,
+                  apps: const [],
+                  recentApps: recents,
+                ),
+                pinnedWindows: const [],
+                iconAtlasTextureId: -1,
+                iconAtlasCols: 16,
+                iconAtlasRows: 16,
+                onLaunchPath: (_) {},
+                onPinApp: (_, _) {},
+                onPowerAction: (_) {},
+                onDismiss: () {},
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('最近安装'), findsOneWidget);
+    expect(find.text('Recent 0'), findsOneWidget);
+    expect(find.text('Recent 7'), findsOneWidget);
+    final firstRowY = tester.getCenter(find.text('Recent 0')).dy;
+    for (var i = 1; i < 4; i++) {
+      expect(
+        (tester.getCenter(find.text('Recent $i')).dy - firstRowY).abs(),
+        lessThan(1.0),
+      );
+    }
+    expect(
+      tester.getCenter(find.text('Recent 4')).dy,
+      greaterThan(firstRowY + 10),
+    );
+  });
+
+test('Show-desktop toggle persists in GlassTuningConfig', () {
+    expect(const GlassTuningConfig().showDesktopButton, isTrue);
+    final json =
+        const GlassTuningConfig(showDesktopButton: false).toJsonString();
+    expect(GlassTuningConfig.tryParseJson(json).showDesktopButton, isFalse);
+  });
+
+  testWidgets('Recently installed apps can be hidden from their context menu',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final recentA = StartMenuAppItem(
+      id: 'recent-a',
+      name: 'Recent Alpha',
+      shortcutPath: r'C:\Start\RecentAlpha.lnk',
+      targetPath: r'C:\Apps\alpha.exe',
+      groupKey: 'R',
+      installedTime: nowSec - 3600,
+    );
+    final recentB = StartMenuAppItem(
+      id: 'recent-b',
+      name: 'Recent Beta',
+      shortcutPath: r'C:\Start\RecentBeta.lnk',
+      targetPath: r'C:\Apps\beta.exe',
+      groupKey: 'R',
+      installedTime: nowSec - 7200,
+    );
+    final hidden = <String>{};
+
+    await tester.pumpWidget(
+      StatefulBuilder(
+        builder: (context, setLocal) => LiquidGlassWidgets.wrap(
+          adaptiveQuality: false,
+          respectSystemAccessibility: false,
+          theme: const GlassThemeData.ios27(brightness: Brightness.dark),
+          child: MaterialApp(
+            home: Scaffold(
+              body: Center(
+                child: LiquidStartMenu(
+                  isDarkGlass: true,
+                  size: StartMenuSize.standard,
+                  data: StartMenuData(
+                    userName: 'Dev',
+                    revision: 1,
+                    apps: const [],
+                    recentApps: [recentA, recentB],
+                  ),
+                  pinnedWindows: const [],
+                  iconAtlasTextureId: -1,
+                  iconAtlasCols: 16,
+                  iconAtlasRows: 16,
+                  onLaunchPath: (_) {},
+                  onPinApp: (_, _) {},
+                  onPowerAction: (_) {},
+                  onDismiss: () {},
+                  hiddenRecentAppIds: hidden,
+                  onHideRecentApp: (app) => setLocal(
+                    () => hidden.add(app.effectiveId),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('最近安装'), findsOneWidget);
+    expect(find.text('Recent Alpha'), findsOneWidget);
+    expect(find.text('Recent Beta'), findsOneWidget);
+
+    await tester.tap(find.text('Recent Alpha'), buttons: kSecondaryMouseButton);
+    await tester.pumpAndSettle();
+    expect(find.text('隐藏'), findsOneWidget);
+    await tester.tap(find.text('隐藏'));
+    await tester.pumpAndSettle();
+    expect(hidden, contains('recent-a'));
+    expect(find.text('Recent Alpha'), findsNothing);
+    expect(find.text('Recent Beta'), findsOneWidget);
+
+    await tester.tap(find.text('Recent Beta'), buttons: kSecondaryMouseButton);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('隐藏'));
+    await tester.pumpAndSettle();
+    expect(find.text('最近安装'), findsNothing);
+  });
+
+  testWidgets(
+      'Clash mode pills trigger onSelectClashMode from the tile and expanded panel header',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final selectedModes = <String>[];
+    await tester.pumpWidget(
+      LiquidGlassWidgets.wrap(
+        adaptiveQuality: false,
+        respectSystemAccessibility: false,
+        theme: const GlassThemeData.ios27(brightness: Brightness.dark),
+        child: MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: LiquidControlCenter(
+                isDarkGlass: true,
+                status: const SystemStatus(),
+                controlState: const ControlCenterState(
+                  ethernetConnected: true,
+                  clashConnected: true,
+                  clashMode: 'rule',
+                ),
+                volume: 0.5,
+                onVolumeChanged: (_) {},
+                onToggleMute: () {},
+                onSelectAudioDevice: (_) {},
+                onDisconnectWifi: () {},
+                onRunAction: (_) {},
+                onSelectClashMode: selectedModes.add,
+                clashPanelState: const ClashPanelState(
+                  connected: true,
+                  clientName: 'FlClash',
+                  mode: 'rule',
+                  controllerAvailable: true,
+                  canSwitchNodes: true,
+                  defaultGroup: '节点',
+                  groups: [
+                    ClashProxyGroup(
+                      name: '节点',
+                      type: 'select',
+                      selected: '香港 01',
+                      nodes: [ClashProxyNode(name: '香港 01', selected: true)],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('全局'));
+    await tester.pumpAndSettle();
+    expect(selectedModes, <String>['global']);
+    // The segmented pills must not be swallowed by the tile's expand gesture.
+    expect(find.text('返回'), findsNothing);
+
+    await tester.tap(find.text('代理模式'));
+    await tester.pumpAndSettle();
+    expect(find.text('返回'), findsOneWidget);
+    await tester.tap(find.text('直连'));
+    await tester.pumpAndSettle();
+    expect(selectedModes, <String>['global', 'direct']);
+  });
+
+testWidgets(
+      'Clash panel supports dual-column nodes and right-click pinning of groups and nodes',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    bool dual = false;
+    List<String> pinnedGroups = const <String>[];
+    Map<String, List<String>> pinnedNodes = const <String, List<String>>{};
+    const state = ClashPanelState(
+      connected: true,
+      clientName: 'FlClash',
+      mode: 'rule',
+      canSwitchNodes: true,
+      controllerAvailable: true,
+      defaultGroup: '节点选择',
+      groups: [
+        ClashProxyGroup(
+          name: '节点选择',
+          type: 'select',
+          selected: '香港 01',
+          nodes: [
+            ClashProxyNode(name: '香港 01', selected: true),
+            ClashProxyNode(name: '日本 02'),
+            ClashProxyNode(name: '新加坡 03'),
+            ClashProxyNode(name: '美国 04'),
+          ],
+        ),
+        ClashProxyGroup(
+          name: 'Steam',
+          type: 'select',
+          selected: 'DIRECT',
+          nodes: [ClashProxyNode(name: 'DIRECT', selected: true)],
+        ),
+        ClashProxyGroup(
+          name: '动画疯',
+          type: 'select',
+          selected: 'DIRECT',
+          nodes: [ClashProxyNode(name: 'DIRECT', selected: true)],
+        ),
+      ],
+    );
+
+    await tester.pumpWidget(
+      StatefulBuilder(
+        builder: (context, setLocal) => LiquidGlassWidgets.wrap(
+          adaptiveQuality: false,
+          respectSystemAccessibility: false,
+          theme: const GlassThemeData.ios27(brightness: Brightness.dark),
+          child: MaterialApp(
+            home: Scaffold(
+              body: Center(
+                child: LiquidControlCenter(
+                  isDarkGlass: true,
+                  status: const SystemStatus(),
+                  controlState: const ControlCenterState(
+                    ethernetConnected: true,
+                    clashConnected: true,
+                    clashMode: 'rule',
+                  ),
+                  volume: 0.5,
+                  onVolumeChanged: (_) {},
+                  onToggleMute: () {},
+                  onSelectAudioDevice: (_) {},
+                  onDisconnectWifi: () {},
+                  onRunAction: (_) {},
+                  onSelectClashMode: (_) {},
+                  clashPanelState: state,
+                  pinnedClashGroups: pinnedGroups,
+                  onPinnedClashGroupsChanged: (next) =>
+                      setLocal(() => pinnedGroups = next),
+                  pinnedClashNodes: pinnedNodes,
+                  onPinnedClashNodesChanged: (next) =>
+                      setLocal(() => pinnedNodes = next),
+                  clashDualColumnNodes: dual,
+                  onClashDualColumnNodesChanged: (value) =>
+                      setLocal(() => dual = value),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('代理模式'));
+    await tester.pumpAndSettle();
+
+    // Single-column list first; node tiles stack vertically.
+    expect(find.text('单列'), findsOneWidget);
+    final singleY1 = tester.getCenter(find.text('香港 01')).dy;
+    final singleY2 = tester.getCenter(find.text('日本 02')).dy;
+    expect(singleY2, greaterThan(singleY1 + 10));
+
+    // Switch to dual-column layout: adjacent nodes share the same row.
+    await tester.tap(find.text('单列'));
+    await tester.pumpAndSettle();
+    expect(dual, isTrue);
+    expect(find.text('双列'), findsOneWidget);
+    final dualY1 = tester.getCenter(find.text('香港 01')).dy;
+    final dualY2 = tester.getCenter(find.text('日本 02')).dy;
+    expect((dualY2 - dualY1).abs(), lessThan(1.0));
+
+    // Right-click a group chip -> pin it to the front.
+    await tester.tap(find.text('Steam'), buttons: kSecondaryMouseButton);
+    await tester.pumpAndSettle();
+    expect(find.text('置顶分组'), findsOneWidget);
+    await tester.tap(find.text('置顶分组'));
+    await tester.pumpAndSettle();
+    expect(pinnedGroups, <String>['Steam']);
+    expect(find.byIcon(Icons.push_pin_rounded), findsWidgets);
+
+    // Right-click a node -> pin it to the front of the current group.
+    await tester.tap(find.text('日本 02'), buttons: kSecondaryMouseButton);
+    await tester.pumpAndSettle();
+    expect(find.text('置顶节点'), findsOneWidget);
+    await tester.tap(find.text('置顶节点'));
+    await tester.pumpAndSettle();
+    expect(pinnedNodes['节点选择'], <String>['日本 02']);
+    expect(
+      tester.getCenter(find.text('日本 02')).dx,
+      lessThan(tester.getCenter(find.text('香港 01')).dx),
+    );
   });
 }

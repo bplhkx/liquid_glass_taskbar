@@ -3830,6 +3830,37 @@ bool ParseControllerProxies(const std::string& json_text,
   return !out_groups->empty();
 }
 
+// Clash's GET /proxies returns its map sorted alphabetically by key, whereas
+// FlClash displays proxy groups in the active profile's `proxy-groups` order.
+// Re-shuffle the controller groups to match that YAML order so the panel list
+// mirrors FlClash. GLOBAL stays last, and groups absent from the YAML keep
+// their relative order after configured groups.
+void ReorderFlClashGroupsByConfig(const DetectedProxyClient& client,
+                                  std::vector<ClashProxyGroupInfo>* groups) {
+  if (!groups || groups->size() < 2 ||
+      client.kind != ProxyClientKind::kFlClash) {
+    return;
+  }
+  std::vector<YamlProxyGroup> yaml_groups;
+  const std::wstring cfg_path = GetFlClashDataDir() + L"\\config.yaml";
+  if (!ParseFlClashConfigGroups(cfg_path, &yaml_groups) ||
+      yaml_groups.empty()) {
+    return;
+  }
+  auto rank_of = [&yaml_groups](const std::string& name) -> int {
+    if (name == "GLOBAL") return 1000000;
+    for (size_t i = 0; i < yaml_groups.size(); ++i) {
+      if (yaml_groups[i].name == name) return static_cast<int>(i);
+    }
+    return 500000;
+  };
+  std::stable_sort(groups->begin(), groups->end(),
+                   [&rank_of](const ClashProxyGroupInfo& a,
+                              const ClashProxyGroupInfo& b) {
+                     return rank_of(a.name) < rank_of(b.name);
+                   });
+}
+
 void PopulateFlClashFileGroups(const DetectedProxyClient& client,
                                const std::string& selected_map_json,
                                ClashPanelSnapshot* snap) {
@@ -3931,6 +3962,7 @@ ClashPanelSnapshot QueryClashPanelSnapshot(const ClashHotkeyConfig& hotkeys) {
       continue;
     }
     if (ParseControllerProxies(proxies_resp.body, &snap.groups)) {
+      ReorderFlClashGroupsByConfig(client, &snap.groups);
       snap.controller_available = true;
       snap.can_switch_nodes = true;
       snap.status_message = "controller";

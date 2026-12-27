@@ -2649,10 +2649,25 @@ void TaskbarShell::HandleMethodCall(
         }
       }
     }
-    if (!mode.empty()) {
-      QueueSetClashMode(mode);
+    if (mode.empty()) {
+      result->Success(flutter::EncodableValue(false));
+      return;
     }
-    result->Success(flutter::EncodableValue(true));
+    // Switch synchronously on the platform thread (same path as node
+    // switching) so the caller receives the real controller result instead of
+    // an optimistic placeholder. QueueSetClashMode's background worker can be
+    // several frames behind, which made the UI appear to switch while FlClash
+    // was left unchanged when the queued call failed or was lost.
+    shell_panels::ClashHotkeyConfig hotkey_cfg;
+    {
+      std::lock_guard<std::mutex> lock(panel_mutex_);
+      hotkey_cfg = clash_hotkey_cfg_;
+    }
+    const bool ok = shell_panels::SetClashProxyMode(hotkey_cfg, mode);
+    if (ok) {
+      QueueControlCenterRefresh();
+    }
+    result->Success(flutter::EncodableValue(ok));
     return;
   }
 
