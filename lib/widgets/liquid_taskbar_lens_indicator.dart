@@ -435,10 +435,7 @@ class _RenderAnalyticLens extends RenderBox {
       ..setFloat(17, _settings.rimShade);
 
     // Hardware bilinear sampling on uInput for silky refraction & dispersion.
-    final filter = ui.ImageFilter.shader(
-      _shader,
-      filterQuality: FilterQuality.low,
-    );
+    final filter = ui.ImageFilter.shader(_shader);
 
     // Tightly bound the BackdropFilter pass to the bubble + soft lift shadow
     // halo, quantized to fixed 16px buckets so Impeller / ANGLE D3D11 reuses

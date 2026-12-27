@@ -5,6 +5,7 @@ import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../models/taskbar_models.dart';
+import '../motion/prism_motion.dart';
 import 'liquid_bubble_lens.dart';
 
 class SystemTrayArea extends StatefulWidget {
@@ -18,6 +19,7 @@ class SystemTrayArea extends StatefulWidget {
     this.barHeight,
     this.volumeOverride,
     this.onTrayContextMenu,
+    this.onTraySecondaryTapGlobal,
     this.onVolumeScroll,
     this.onAdjustVolume,
     this.onHoverTooltip,
@@ -34,6 +36,7 @@ class SystemTrayArea extends StatefulWidget {
   final void Function(double anchorX) onOpenQuickSettings;
   final void Function(double anchorX) onOpenNotifications;
   final void Function(String area, double anchorX)? onTrayContextMenu;
+  final ValueChanged<Offset>? onTraySecondaryTapGlobal;
   final void Function(double delta, double anchorX)? onVolumeScroll;
   final ValueChanged<double>? onAdjustVolume;
   final void Function(String text, double anchorX)? onHoverTooltip;
@@ -119,11 +122,7 @@ class _SystemTrayAreaState extends State<SystemTrayArea> {
     if (widget.status.networkType == 'ethernet') {
       return _EthernetGlyph(size: 16, color: fg);
     }
-    return Icon(
-      Icons.wifi_rounded,
-      size: 16,
-      color: fg,
-    );
+    return Icon(Icons.wifi_rounded, size: 16, color: fg);
   }
 
   @override
@@ -140,12 +139,12 @@ class _SystemTrayAreaState extends State<SystemTrayArea> {
     final displayedVol = _effectiveVolume;
     final isMutedVisual =
         (widget.status.muted && widget.volumeOverride == null) ||
-            displayedVol <= 0.005;
+        displayedVol <= 0.005;
     final volumeIcon = isMutedVisual
         ? Icons.volume_off_rounded
         : (displayedVol < 0.45
-            ? Icons.volume_down_rounded
-            : Icons.volume_up_rounded);
+              ? Icons.volume_down_rounded
+              : Icons.volume_up_rounded);
 
     final barH = widget.barHeight ?? 58.0;
     final compactT = ((44.0 - barH) / 4.0).clamp(0.0, 1.0);
@@ -170,12 +169,8 @@ class _SystemTrayAreaState extends State<SystemTrayArea> {
             child: AnimatedRotation(
               turns: _effectiveOverflowOpen ? 0.5 : 0.0,
               duration: const Duration(milliseconds: 220),
-              curve: Curves.easeOutCubic,
-              child: Icon(
-                Icons.keyboard_arrow_up_rounded,
-                size: 16,
-                color: fg,
-              ),
+              curve: PrismMotion.popCurve,
+              child: Icon(Icons.keyboard_arrow_up_rounded, size: 16, color: fg),
             ),
           ),
           Listener(
@@ -190,31 +185,28 @@ class _SystemTrayAreaState extends State<SystemTrayArea> {
             },
             child: _TrayChipButton(
               id: 'audioNetwork',
-              tooltip: !widget.status.networkConnected ||
+              tooltip:
+                  !widget.status.networkConnected ||
                       widget.status.networkType == 'none'
                   ? '网络未连接'
                   : (widget.status.networkType == 'ethernet'
-                      ? '有线网络与音量'
-                      : 'Wi-Fi 与音量'),
+                        ? '有线网络与音量'
+                        : 'Wi-Fi 与音量'),
               onHoverTooltip: widget.onHoverTooltip,
               onHideTooltip: widget.onHideTooltip,
               onTap: widget.onOpenQuickSettings,
               onSecondaryTap: widget.onTrayContextMenu == null
                   ? null
                   : (anchorX) =>
-                      widget.onTrayContextMenu!('audioNetwork', anchorX),
+                        widget.onTrayContextMenu!('audioNetwork', anchorX),
+              onSecondaryTapGlobal: widget.onTraySecondaryTapGlobal,
               padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 6),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   _buildNetworkIcon(fg),
                   const SizedBox(width: 8),
-                  Icon(
-                    volumeIcon,
-                    key: _volumeIconKey,
-                    size: 17,
-                    color: fg,
-                  ),
+                  Icon(volumeIcon, key: _volumeIconKey, size: 17, color: fg),
                 ],
               ),
             ),
@@ -229,6 +221,7 @@ class _SystemTrayAreaState extends State<SystemTrayArea> {
             onSecondaryTap: widget.onTrayContextMenu == null
                 ? null
                 : (anchorX) => widget.onTrayContextMenu!('clock', anchorX),
+            onSecondaryTapGlobal: widget.onTraySecondaryTapGlobal,
             padding: EdgeInsets.symmetric(
               horizontal: 9,
               vertical: clockVerticalPad,
@@ -273,6 +266,7 @@ class _TrayChipButton extends StatefulWidget {
     required this.onTap,
     required this.child,
     this.onSecondaryTap,
+    this.onSecondaryTapGlobal,
     this.onHoverTooltip,
     this.onHideTooltip,
     this.padding = const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
@@ -282,6 +276,7 @@ class _TrayChipButton extends StatefulWidget {
   final String tooltip;
   final void Function(double anchorX) onTap;
   final void Function(double anchorX)? onSecondaryTap;
+  final ValueChanged<Offset>? onSecondaryTapGlobal;
   final void Function(String text, double anchorX)? onHoverTooltip;
   final VoidCallback? onHideTooltip;
   final Widget child;
@@ -322,26 +317,21 @@ class _TrayChipButtonState extends State<_TrayChipButton> {
         widget.onHideTooltip?.call();
         widget.onTap(_centerX());
       },
-      onSecondaryTap: widget.onSecondaryTap == null
+      onSecondaryTapUp: widget.onSecondaryTap == null
           ? null
-          : () {
+          : (details) {
               widget.onHideTooltip?.call();
+              widget.onSecondaryTapGlobal?.call(details.globalPosition);
               widget.onSecondaryTap!(_centerX());
             },
-      child: Padding(
-        padding: widget.padding,
-        child: widget.child,
-      ),
+      child: Padding(padding: widget.padding, child: widget.child),
     );
   }
 }
 
 /// Crisp Windows 11-style wired Ethernet glyph (monitor + LAN connector).
 class _EthernetGlyph extends StatelessWidget {
-  const _EthernetGlyph({
-    required this.size,
-    required this.color,
-  });
+  const _EthernetGlyph({required this.size, required this.color});
 
   final double size;
   final Color color;

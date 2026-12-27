@@ -55,6 +55,7 @@ target_link_libraries(${BINARY_NAME} PRIVATE
   "secur32.lib"
   "taskschd.lib"
   "userenv.lib"
+  "winhttp.lib"
   "windowscodecs.lib"
   "wlanapi.lib"
   "imm32.lib"

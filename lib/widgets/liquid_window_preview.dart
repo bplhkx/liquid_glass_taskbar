@@ -32,7 +32,7 @@ class WindowPreviewLayout {
   static const double headerHeight = 28.0;
   static const double headerThumbGap = 4.0;
   static const double thumbWellInset = 0.0;
-  static const double panelRadius = 18.0;
+  static const double panelRadius = 24.0;
 
   static const double singleCardWidth = 232.0;
   static const double defaultCardWidth = 216.0;
@@ -52,18 +52,18 @@ class WindowPreviewLayout {
   }) {
     final safeCount = math.max(1, windowCount);
     final safeScale = popupScale.clamp(0.75, 1.25);
-    final maxUnscaledW =
-        ((viewportWidth - 20.0) / safeScale).clamp(240.0, 1440.0);
+    final maxUnscaledW = ((viewportWidth - 20.0) / safeScale).clamp(
+      240.0,
+      1440.0,
+    );
 
     final neededMinW =
         outerPad * 2 + safeCount * minCardWidth + (safeCount - 1) * cardGap;
 
     if (neededMinW <= maxUnscaledW) {
-      final preferredW =
-          safeCount == 1 ? singleCardWidth : defaultCardWidth;
+      final preferredW = safeCount == 1 ? singleCardWidth : defaultCardWidth;
       final availW =
-          (maxUnscaledW - outerPad * 2 - (safeCount - 1) * cardGap) /
-              safeCount;
+          (maxUnscaledW - outerPad * 2 - (safeCount - 1) * cardGap) / safeCount;
       final cardW = math.min(preferredW, availW).floorToDouble();
       final cardH = safeCount == 1 ? singleCardHeight : multiCardHeight;
       final totalW =
@@ -98,8 +98,10 @@ class WindowPreviewLayout {
     final left = cardLeft + cardInnerPad + thumbWellInset;
     final top =
         cardTop + cardInnerPad + headerHeight + headerThumbGap + thumbWellInset;
-    final width =
-        math.max(1.0, cardWidth - (cardInnerPad + thumbWellInset) * 2);
+    final width = math.max(
+      1.0,
+      cardWidth - (cardInnerPad + thumbWellInset) * 2,
+    );
     final height = math.max(
       1.0,
       cardHeight -
@@ -140,6 +142,7 @@ class LiquidWindowPreviewPanel extends StatefulWidget {
     required this.onClearThumbnails,
     this.onPointerEnterPanel,
     this.onPointerExitPanel,
+    this.onSecondaryTapWindowGlobal,
     this.glassSettings,
     super.key,
   });
@@ -159,9 +162,10 @@ class LiquidWindowPreviewPanel extends StatefulWidget {
   final ValueChanged<int> onActivateWindow;
   final ValueChanged<int> onCloseWindow;
   final void Function(AppWindowInstance window, double anchorX)
-      onSecondaryTapWindow;
+  onSecondaryTapWindow;
+  final ValueChanged<Offset>? onSecondaryTapWindowGlobal;
   final void Function(List<WindowThumbnailSlot> slots, double opacity)
-      onSyncThumbnails;
+  onSyncThumbnails;
   final VoidCallback onClearThumbnails;
   final VoidCallback? onPointerEnterPanel;
   final VoidCallback? onPointerExitPanel;
@@ -187,11 +191,11 @@ class _LiquidWindowPreviewPanelState extends State<LiquidWindowPreviewPanel> {
     super.didUpdateWidget(oldWidget);
     final geometryChanged =
         (oldWidget.popupLeft - widget.popupLeft).abs() > 0.25 ||
-            (oldWidget.popupTop - widget.popupTop).abs() > 0.25 ||
-            (oldWidget.targetWidth - widget.targetWidth).abs() > 0.25 ||
-            (oldWidget.targetHeight - widget.targetHeight).abs() > 0.25 ||
-            oldWidget.layout.isListMode != widget.layout.isListMode ||
-            !oldWidget.appItem.sameStateAs(widget.appItem);
+        (oldWidget.popupTop - widget.popupTop).abs() > 0.25 ||
+        (oldWidget.targetWidth - widget.targetWidth).abs() > 0.25 ||
+        (oldWidget.targetHeight - widget.targetHeight).abs() > 0.25 ||
+        oldWidget.layout.isListMode != widget.layout.isListMode ||
+        !oldWidget.appItem.sameStateAs(widget.appItem);
     if (geometryChanged) {
       // Push updated DWM thumbnail slots immediately in the same frame so
       // hot-switching across apps with different window counts never leaves
@@ -287,7 +291,8 @@ class _LiquidWindowPreviewPanelState extends State<LiquidWindowPreviewPanel> {
     double opB,
   ) {
     if (a.length != b.length) return false;
-    final hitEdge = (opB >= 0.995 && opA < 0.995) || (opB <= 0.01 && opA > 0.01);
+    final hitEdge =
+        (opB >= 0.995 && opA < 0.995) || (opB <= 0.01 && opA > 0.01);
     if (hitEdge || (opA - opB).abs() >= 0.018) return false;
     for (var i = 0; i < a.length; i++) {
       final sa = a[i];
@@ -306,8 +311,7 @@ class _LiquidWindowPreviewPanelState extends State<LiquidWindowPreviewPanel> {
   Widget _buildWindowIcon(int iconSlot, double size, Color fg) {
     final cols = widget.iconAtlasCols;
     final rows = widget.iconAtlasRows;
-    final resolvedSlot =
-        iconSlot >= 0 ? iconSlot : widget.appItem.iconSlot;
+    final resolvedSlot = iconSlot >= 0 ? iconSlot : widget.appItem.iconSlot;
     if (widget.iconAtlasTextureId >= 0 &&
         resolvedSlot >= 0 &&
         cols > 0 &&
@@ -348,10 +352,11 @@ class _LiquidWindowPreviewPanelState extends State<LiquidWindowPreviewPanel> {
     final fg = isDark ? const Color(0xFFF6F7FB) : const Color(0xFF151820);
     final windows = widget.appItem.effectiveSubWindows;
     final layout = widget.layout;
-    final layerSettings = widget.glassSettings ??
-        const GlassTuningConfig().toBarSettings();
+    final layerSettings =
+        widget.glassSettings ?? const GlassTuningConfig().toBarSettings();
 
-    final needsScale = (widget.targetWidth - layout.unscaledWidth).abs() > 0.5 ||
+    final needsScale =
+        (widget.targetWidth - layout.unscaledWidth).abs() > 0.5 ||
         (widget.targetHeight - layout.unscaledHeight).abs() > 0.5;
 
     final Widget panelBody = SizedBox(
@@ -410,8 +415,10 @@ class _LiquidWindowPreviewPanelState extends State<LiquidWindowPreviewPanel> {
             placeholderIcon: _buildWindowIcon(windows[i].iconSlot, 32.0, fg),
             onActivate: () => widget.onActivateWindow(windows[i].hwnd),
             onClose: () => widget.onCloseWindow(windows[i].hwnd),
-            onSecondaryTap: (globalX) =>
-                widget.onSecondaryTapWindow(windows[i], globalX),
+            onSecondaryTap: (globalPosition) {
+              widget.onSecondaryTapWindowGlobal?.call(globalPosition);
+              widget.onSecondaryTapWindow(windows[i], globalPosition.dx);
+            },
           ),
         ],
       ],
@@ -459,8 +466,10 @@ class _LiquidWindowPreviewPanelState extends State<LiquidWindowPreviewPanel> {
                   smallIcon: _buildWindowIcon(windows[i].iconSlot, 16.0, fg),
                   onActivate: () => widget.onActivateWindow(windows[i].hwnd),
                   onClose: () => widget.onCloseWindow(windows[i].hwnd),
-                  onSecondaryTap: (globalX) =>
-                      widget.onSecondaryTapWindow(windows[i], globalX),
+                  onSecondaryTap: (globalPosition) {
+                    widget.onSecondaryTapWindowGlobal?.call(globalPosition);
+                    widget.onSecondaryTapWindow(windows[i], globalPosition.dx);
+                  },
                 ),
               ],
             ],
@@ -499,7 +508,7 @@ class _WindowPreviewCard extends StatefulWidget {
   final Widget placeholderIcon;
   final VoidCallback onActivate;
   final VoidCallback onClose;
-  final ValueChanged<double> onSecondaryTap;
+  final ValueChanged<Offset> onSecondaryTap;
 
   @override
   State<_WindowPreviewCard> createState() => _WindowPreviewCardState();
@@ -551,8 +560,7 @@ class _WindowPreviewCardState extends State<_WindowPreviewCard> {
                     style: TextStyle(
                       color: widget.fg,
                       fontSize: 11.5,
-                      fontWeight:
-                          isActive ? FontWeight.w600 : FontWeight.w500,
+                      fontWeight: isActive ? FontWeight.w600 : FontWeight.w500,
                       height: 1.15,
                     ),
                   ),
@@ -573,10 +581,7 @@ class _WindowPreviewCardState extends State<_WindowPreviewCard> {
           // Clean undecorated area where live 60 FPS DWM thumbnail renders.
           Expanded(
             child: Center(
-              child: Opacity(
-                opacity: 0.18,
-                child: widget.placeholderIcon,
-              ),
+              child: Opacity(opacity: 0.18, child: widget.placeholderIcon),
             ),
           ),
         ],
@@ -600,7 +605,7 @@ class _WindowPreviewCardState extends State<_WindowPreviewCard> {
         }),
         onTap: widget.onActivate,
         onSecondaryTapUp: (details) =>
-            widget.onSecondaryTap(details.globalPosition.dx),
+            widget.onSecondaryTap(details.globalPosition),
         child: cardContent,
       ),
     );
@@ -629,7 +634,7 @@ class _WindowPreviewListRow extends StatefulWidget {
   final Widget smallIcon;
   final VoidCallback onActivate;
   final VoidCallback onClose;
-  final ValueChanged<double> onSecondaryTap;
+  final ValueChanged<Offset> onSecondaryTap;
 
   @override
   State<_WindowPreviewListRow> createState() => _WindowPreviewListRowState();
@@ -670,7 +675,7 @@ class _WindowPreviewListRowState extends State<_WindowPreviewListRow> {
         }),
         onTap: widget.onActivate,
         onSecondaryTapUp: (details) =>
-            widget.onSecondaryTap(details.globalPosition.dx),
+            widget.onSecondaryTap(details.globalPosition),
         child: Container(
           height: widget.height,
           padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -756,9 +761,7 @@ class _ClosePreviewButton extends StatelessWidget {
             height: 21,
             alignment: Alignment.center,
             decoration: BoxDecoration(
-              color: hovered
-                  ? const Color(0xFFE81123)
-                  : Colors.transparent,
+              color: hovered ? const Color(0xFFE81123) : Colors.transparent,
               borderRadius: BorderRadius.circular(6),
             ),
             child: Icon(

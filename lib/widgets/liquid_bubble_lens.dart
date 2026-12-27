@@ -5,6 +5,7 @@ import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../models/taskbar_models.dart';
+import '../motion/prism_motion.dart';
 import 'liquid_popup_surface.dart';
 import 'liquid_taskbar_lens_indicator.dart';
 
@@ -81,58 +82,59 @@ class LiquidBubbleJelly {
     double squishAnchor,
     double maxDeformX,
     double maxDeformY,
-  }) profileFor(LiquidBubblePreset preset) => switch (preset) {
-        LiquidBubblePreset.iconGrid => (
-            travelStretch: 0.17,
-            travelThinning: 0.52,
-            travelFlatten: 0.16,
-            compressionBulge: 1.05,
-            maxCompression: 0.30,
-            squishAnchor: 0.90,
-            maxDeformX: 16.0,
-            maxDeformY: 16.0,
-          ),
-        LiquidBubblePreset.appTile => (
-            travelStretch: 0.16,
-            travelThinning: 0.48,
-            travelFlatten: 0.14,
-            compressionBulge: 0.95,
-            maxCompression: 0.28,
-            squishAnchor: 0.90,
-            maxDeformX: 15.0,
-            maxDeformY: 15.0,
-          ),
-        LiquidBubblePreset.cardTile => (
-            travelStretch: 0.13,
-            travelThinning: 0.42,
-            travelFlatten: 0.12,
-            compressionBulge: 0.78,
-            maxCompression: 0.22,
-            squishAnchor: 0.88,
-            maxDeformX: 11.0,
-            maxDeformY: 11.0,
-          ),
-        LiquidBubblePreset.segmentedPill => (
-            travelStretch: 0.16,
-            travelThinning: 0.50,
-            travelFlatten: 0.15,
-            compressionBulge: 0.92,
-            maxCompression: 0.26,
-            squishAnchor: 0.90,
-            maxDeformX: 14.0,
-            maxDeformY: 10.0,
-          ),
-        LiquidBubblePreset.textRow => (
-            travelStretch: 0.15,
-            travelThinning: 0.46,
-            travelFlatten: 0.14,
-            compressionBulge: 0.85,
-            maxCompression: 0.24,
-            squishAnchor: 0.88,
-            maxDeformX: 8.5,
-            maxDeformY: 11.0,
-          ),
-      };
+  })
+  profileFor(LiquidBubblePreset preset) => switch (preset) {
+    LiquidBubblePreset.iconGrid => (
+      travelStretch: 0.17,
+      travelThinning: 0.52,
+      travelFlatten: 0.16,
+      compressionBulge: 1.05,
+      maxCompression: 0.30,
+      squishAnchor: 0.90,
+      maxDeformX: 16.0,
+      maxDeformY: 16.0,
+    ),
+    LiquidBubblePreset.appTile => (
+      travelStretch: 0.16,
+      travelThinning: 0.48,
+      travelFlatten: 0.14,
+      compressionBulge: 0.95,
+      maxCompression: 0.28,
+      squishAnchor: 0.90,
+      maxDeformX: 15.0,
+      maxDeformY: 15.0,
+    ),
+    LiquidBubblePreset.cardTile => (
+      travelStretch: 0.13,
+      travelThinning: 0.42,
+      travelFlatten: 0.12,
+      compressionBulge: 0.78,
+      maxCompression: 0.22,
+      squishAnchor: 0.88,
+      maxDeformX: 11.0,
+      maxDeformY: 11.0,
+    ),
+    LiquidBubblePreset.segmentedPill => (
+      travelStretch: 0.16,
+      travelThinning: 0.50,
+      travelFlatten: 0.15,
+      compressionBulge: 0.92,
+      maxCompression: 0.26,
+      squishAnchor: 0.90,
+      maxDeformX: 14.0,
+      maxDeformY: 10.0,
+    ),
+    LiquidBubblePreset.textRow => (
+      travelStretch: 0.15,
+      travelThinning: 0.46,
+      travelFlatten: 0.14,
+      compressionBulge: 0.85,
+      maxCompression: 0.24,
+      squishAnchor: 0.88,
+      maxDeformX: 8.5,
+      maxDeformY: 11.0,
+    ),
+  };
 
   /// Computes the deformed bubble rectangle from the current 2D lead/trail
   /// springs, takeoff stretch springs, latched travel directions, and press.
@@ -174,10 +176,11 @@ class LiquidBubbleJelly {
       } else {
         dLeft += sxPx;
       }
-      final thinYFromX = ((p.travelThinning + p.travelFlatten) *
-              stretchX.abs() *
-              (height * 0.5))
-          .clamp(0.0, math.min(height * 0.24, p.maxDeformY));
+      final thinYFromX =
+          ((p.travelThinning + p.travelFlatten) *
+                  stretchX.abs() *
+                  (height * 0.5))
+              .clamp(0.0, math.min(height * 0.24, p.maxDeformY));
       dTop += thinYFromX;
       dBottom -= thinYFromX;
 
@@ -187,10 +190,11 @@ class LiquidBubbleJelly {
       } else {
         dTop += syPx;
       }
-      final thinXFromY = ((p.travelThinning + p.travelFlatten) *
-              stretchY.abs() *
-              (width * 0.5))
-          .clamp(0.0, math.min(width * 0.24, p.maxDeformX));
+      final thinXFromY =
+          ((p.travelThinning + p.travelFlatten) *
+                  stretchY.abs() *
+                  (width * 0.5))
+              .clamp(0.0, math.min(width * 0.24, p.maxDeformX));
       dLeft += thinXFromY;
       dRight -= thinXFromY;
 
@@ -199,8 +203,10 @@ class LiquidBubbleJelly {
         final overshootX = -sepX * dirX;
         if (overshootX > 0.0) {
           final squishX = math.min(overshootX, p.maxCompression);
-          final totalPx = (squishX * refW)
-              .clamp(0.0, math.min(width * 0.34, p.maxDeformX * 1.45));
+          final totalPx = (squishX * refW).clamp(
+            0.0,
+            math.min(width * 0.34, p.maxDeformX * 1.45),
+          );
           final trailingPx = totalPx * (1.0 + p.squishAnchor) * 0.5;
           final leadingPx = totalPx * (1.0 - p.squishAnchor) * 0.5;
           if (dirX > 0.0) {
@@ -221,8 +227,10 @@ class LiquidBubbleJelly {
         final overshootY = -sepY * dirY;
         if (overshootY > 0.0) {
           final squishY = math.min(overshootY, p.maxCompression);
-          final totalPx = (squishY * refH)
-              .clamp(0.0, math.min(height * 0.34, p.maxDeformY * 1.45));
+          final totalPx = (squishY * refH).clamp(
+            0.0,
+            math.min(height * 0.34, p.maxDeformY * 1.45),
+          );
           final trailingPx = totalPx * (1.0 + p.squishAnchor) * 0.5;
           final leadingPx = totalPx * (1.0 - p.squishAnchor) * 0.5;
           if (dirY > 0.0) {
@@ -232,8 +240,10 @@ class LiquidBubbleJelly {
             dBottom -= trailingPx;
             dTop += leadingPx;
           }
-          final bulgeXPx = (p.compressionBulge * squishY * (width * 0.5))
-              .clamp(0.0, p.maxDeformX);
+          final bulgeXPx = (p.compressionBulge * squishY * (width * 0.5)).clamp(
+            0.0,
+            p.maxDeformX,
+          );
           dLeft -= bulgeXPx;
           dRight += bulgeXPx;
         }
@@ -303,11 +313,11 @@ class LiquidBubbleTarget {
   final bool restingOnly;
 
   Rect get expandedRect => Rect.fromLTRB(
-        rect.left - expansion.left,
-        rect.top - expansion.top,
-        rect.right + expansion.right,
-        rect.bottom + expansion.bottom,
-      );
+    rect.left - expansion.left,
+    rect.top - expansion.top,
+    rect.right + expansion.right,
+    rect.bottom + expansion.bottom,
+  );
 }
 
 /// Controller coordinating a single 1D/2D elastic liquid glass hover/selection
@@ -512,30 +522,24 @@ class _LiquidBubbleSurfaceState extends State<LiquidBubbleSurface>
   static final SpringDescription _leadSpring = GlassSpring.snappy(
     duration: const Duration(milliseconds: 320),
   );
-  static final SpringDescription _trailSpring =
-      SpringDescription.withDurationAndBounce(
-    duration: const Duration(milliseconds: 560),
-    bounce: 0.31,
-  );
+  static final SpringDescription _trailSpring = PrismMotion.dropletSpring;
   static final SpringDescription _stretchKickSpring =
       SpringDescription.withDurationAndBounce(
-    duration: const Duration(milliseconds: 360),
-    bounce: 0.15,
-  );
+        duration: const Duration(milliseconds: 360),
+        bounce: 0.15,
+      );
   static final SpringDescription _stretchRelaxSpring =
       SpringDescription.withDurationAndBounce(
-    duration: const Duration(milliseconds: 280),
-    bounce: 0.0,
-  );
+        duration: const Duration(milliseconds: 280),
+        bounce: 0.0,
+      );
   static final SpringDescription _sizeSpring = GlassSpring.snappy(
     duration: const Duration(milliseconds: 280),
   );
   static final SpringDescription _visSpring = GlassSpring.snappy(
     duration: const Duration(milliseconds: 230),
   );
-  static final SpringDescription _pressSpring = GlassSpring.snappy(
-    duration: const Duration(milliseconds: 150),
-  );
+  static final SpringDescription _pressSpring = PrismMotion.pressSpring;
 
   @override
   void initState() {
@@ -662,8 +666,8 @@ class _LiquidBubbleSurfaceState extends State<LiquidBubbleSurface>
   }
 
   bool get _jellyEnabled {
-    final cfg = widget.tuning ??
-        (mounted ? LiquidBubbleTuningScope.of(context) : null);
+    final cfg =
+        widget.tuning ?? (mounted ? LiquidBubbleTuningScope.of(context) : null);
     return cfg?.enableJellyPhysics ?? true;
   }
 
@@ -794,45 +798,51 @@ class _LiquidBubbleSurfaceState extends State<LiquidBubbleSurface>
     final basePinch = tuning.lensPinchStrength.clamp(0.0, 1.0);
     return switch (widget.preset) {
       LiquidBubblePreset.iconGrid => (
-          base.copyWith(
-            thickness: base.thickness.clamp(18.0, 32.0),
-          ),
-          basePinch,
-        ),
+        base.copyWith(thickness: base.thickness.clamp(18.0, 32.0)),
+        basePinch,
+      ),
       LiquidBubblePreset.appTile => (
-          base.copyWith(
-            thickness: (base.thickness * 0.64).clamp(15.0, 21.0),
-            refractiveIndex:
-                (1.0 + (base.refractiveIndex - 1.0) * 0.68).clamp(1.10, 1.24),
-            chromaticAberration: base.chromaticAberration * 0.78,
+        base.copyWith(
+          thickness: (base.thickness * 0.64).clamp(15.0, 21.0),
+          refractiveIndex: (1.0 + (base.refractiveIndex - 1.0) * 0.68).clamp(
+            1.10,
+            1.24,
           ),
-          basePinch * 0.56,
+          chromaticAberration: base.chromaticAberration * 0.78,
         ),
+        basePinch * 0.56,
+      ),
       LiquidBubblePreset.cardTile => (
-          base.copyWith(
-            thickness: (base.thickness * 0.76).clamp(16.0, 24.0),
-            refractiveIndex:
-                (1.0 + (base.refractiveIndex - 1.0) * 0.76).clamp(1.12, 1.28),
+        base.copyWith(
+          thickness: (base.thickness * 0.76).clamp(16.0, 24.0),
+          refractiveIndex: (1.0 + (base.refractiveIndex - 1.0) * 0.76).clamp(
+            1.12,
+            1.28,
           ),
-          basePinch * 0.68,
         ),
+        basePinch * 0.68,
+      ),
       LiquidBubblePreset.textRow => (
-          base.copyWith(
-            thickness: (base.thickness * 0.56).clamp(13.0, 19.0),
-            refractiveIndex:
-                (1.0 + (base.refractiveIndex - 1.0) * 0.55).clamp(1.08, 1.22),
-            chromaticAberration: base.chromaticAberration * 0.65,
+        base.copyWith(
+          thickness: (base.thickness * 0.56).clamp(13.0, 19.0),
+          refractiveIndex: (1.0 + (base.refractiveIndex - 1.0) * 0.55).clamp(
+            1.08,
+            1.22,
           ),
-          basePinch * 0.42,
+          chromaticAberration: base.chromaticAberration * 0.65,
         ),
+        basePinch * 0.42,
+      ),
       LiquidBubblePreset.segmentedPill => (
-          base.copyWith(
-            thickness: (base.thickness * 0.68).clamp(15.0, 23.0),
-            refractiveIndex:
-                (1.0 + (base.refractiveIndex - 1.0) * 0.72).clamp(1.10, 1.26),
+        base.copyWith(
+          thickness: (base.thickness * 0.68).clamp(15.0, 23.0),
+          refractiveIndex: (1.0 + (base.refractiveIndex - 1.0) * 0.72).clamp(
+            1.10,
+            1.26,
           ),
-          basePinch * 0.60,
         ),
+        basePinch * 0.60,
+      ),
     };
   }
 
@@ -903,12 +913,12 @@ class _LiquidBubbleSurfaceState extends State<LiquidBubbleSurface>
                   if (vis <= 0.005 || !_hasGeometry) {
                     return const SizedBox.expand();
                   }
-                  final surfaceBox =
-                      _controller.surfaceKey.currentContext?.findRenderObject();
+                  final surfaceBox = _controller.surfaceKey.currentContext
+                      ?.findRenderObject();
                   final surfaceSize =
                       surfaceBox is RenderBox && surfaceBox.hasSize
-                          ? surfaceBox.size
-                          : null;
+                      ? surfaceBox.size
+                      : null;
                   final rect = _computeDeformedRect(
                     leadX: _cxLead.value,
                     leadY: _cyLead.value,
@@ -957,8 +967,10 @@ class _LiquidBubbleSurfaceState extends State<LiquidBubbleSurface>
                     // For resting-only targets (e.g. keyboard selection or
                     // segmented control switch), bloom the refractive droplet
                     // during motion and settle cleanly to zero GPU cost at rest.
-                    final motionBloom =
-                        ((lagDist - 1.2) / 14.0).clamp(0.0, 1.0);
+                    final motionBloom = ((lagDist - 1.2) / 14.0).clamp(
+                      0.0,
+                      1.0,
+                    );
                     final lensVis = (_popupVisible && _hasGeometry)
                         ? math.max(_lensCtrl.value, motionBloom * 0.96) * vis
                         : 0.0;
@@ -967,8 +979,8 @@ class _LiquidBubbleSurfaceState extends State<LiquidBubbleSurface>
                         ?.findRenderObject();
                     final surfaceSize =
                         surfaceBox is RenderBox && surfaceBox.hasSize
-                            ? surfaceBox.size
-                            : null;
+                        ? surfaceBox.size
+                        : null;
                     final rect = lensVis > 0.005
                         ? _computeDeformedRect(
                             leadX: _cxLead.value,
@@ -1112,6 +1124,8 @@ class LiquidBubbleItem extends StatefulWidget {
     this.onTapDown,
     this.onTapUp,
     this.onTapCancel,
+    this.elastic = true,
+    this.elasticMaxGrowth = 5.0,
     super.key,
   });
 
@@ -1132,6 +1146,12 @@ class LiquidBubbleItem extends StatefulWidget {
   final GestureTapDownCallback? onTapDown;
   final GestureTapUpCallback? onTapUp;
   final VoidCallback? onTapCancel;
+
+  /// Whether prism_ui's elastic press + hover lift wraps this item.
+  final bool elastic;
+
+  /// Maximum swell (logical px on the item's longest side) during a press.
+  final double elasticMaxGrowth;
 
   @override
   State<LiquidBubbleItem> createState() => _LiquidBubbleItemState();
@@ -1199,7 +1219,13 @@ class _LiquidBubbleItemState extends State<LiquidBubbleItem> {
       content = AnimatedScale(
         scale: _hovered ? widget.hoverScale : 1.0,
         duration: const Duration(milliseconds: 160),
-        curve: Curves.easeOutCubic,
+        curve: PrismMotion.hoverCurve,
+        child: content,
+      );
+    }
+    if (widget.elastic) {
+      content = PrismElastic(
+        maxGrowth: widget.elasticMaxGrowth,
         child: content,
       );
     }

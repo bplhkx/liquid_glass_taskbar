@@ -8,6 +8,7 @@ import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../models/taskbar_models.dart';
+import '../motion/prism_motion.dart';
 import 'app_tab_item.dart';
 import 'liquid_taskbar_lens_indicator.dart';
 
@@ -25,23 +26,23 @@ class _TaskbarSlot {
   });
 
   factory _TaskbarSlot.start() => const _TaskbarSlot._(
-        kind: _SlotKind.start,
-        key: _kStartSlotKey,
-        tooltip: '开始菜单 (Win)',
-      );
+    kind: _SlotKind.start,
+    key: _kStartSlotKey,
+    tooltip: '开始菜单 (Win)',
+  );
 
   factory _TaskbarSlot.search() => const _TaskbarSlot._(
-        kind: _SlotKind.search,
-        key: _kSearchSlotKey,
-        tooltip: '搜索 (Win+S)',
-      );
+    kind: _SlotKind.search,
+    key: _kSearchSlotKey,
+    tooltip: '搜索 (Win+S)',
+  );
 
   factory _TaskbarSlot.app(String key, AppWindowItem window) => _TaskbarSlot._(
-        kind: _SlotKind.app,
-        key: key,
-        tooltip: window.title,
-        window: window,
-      );
+    kind: _SlotKind.app,
+    key: key,
+    tooltip: window.title,
+    window: window,
+  );
 
   final _SlotKind kind;
   final String key;
@@ -68,17 +69,19 @@ class _AnimatedTabEntry {
   double get widthFactor {
     final t = controller.value.clamp(0.0, 1.0);
     return isExiting
-        ? Curves.easeInOutCubic.transform(t)
-        : Curves.easeOutCubic.transform(t);
+        ? PrismMotion.accelerate.transform(t)
+        : PrismMotion.emphasizedDecelerate.transform(t);
   }
 
-  /// Tactile iOS 27 icon bloom on enter and soft shrink on exit.
+  /// Tactile iOS 27 icon bloom on enter and soft shrink on exit, driven by a
+  /// prism_ui spring curve that lands exactly on its target.
   double get iconScale {
     final t = controller.value.clamp(0.0, 1.0);
     if (isExiting) {
-      return ui.lerpDouble(0.42, 1.0, Curves.easeInCubic.transform(t)) ?? 1.0;
+      return ui.lerpDouble(0.42, 1.0, PrismMotion.accelerate.transform(t)) ??
+          1.0;
     }
-    final curved = Curves.easeOutBack.transform(t);
+    final curved = PrismMotion.tabBloomCurve.transform(t);
     return (0.42 + 0.58 * curved).clamp(0.42, 1.08);
   }
 
@@ -86,18 +89,20 @@ class _AnimatedTabEntry {
   double get iconTranslateY {
     final t = controller.value.clamp(0.0, 1.0);
     if (isExiting) {
-      return (1.0 - Curves.easeInCubic.transform(t)) * 8.0;
+      return (1.0 - PrismMotion.accelerate.transform(t)) * 8.0;
     }
-    return (1.0 - Curves.easeOutCubic.transform(t)) * 9.0;
+    return (1.0 - PrismMotion.emphasizedDecelerate.transform(t)) * 9.0;
   }
 
   /// Crisp opacity transition reaching full visibility slightly ahead of width.
   double get iconOpacity {
     final t = controller.value.clamp(0.0, 1.0);
     if (isExiting) {
-      return Curves.easeInQuad.transform(t).clamp(0.0, 1.0);
+      return PrismMotion.accelerate.transform(t).clamp(0.0, 1.0);
     }
-    return Curves.easeOut.transform((t * 1.45).clamp(0.0, 1.0));
+    return PrismMotion.emphasizedDecelerate.transform(
+      (t * 1.45).clamp(0.0, 1.0),
+    );
   }
 }
 
@@ -184,6 +189,11 @@ class LiquidTaskbarTabStrip extends StatefulWidget {
     this.onCloseWindow,
     this.onHoverTooltip,
     this.onHideTooltip,
+    this.onStartAnchorChanged,
+    this.onSearchAnchorChanged,
+    this.onSecondaryTapGlobal,
+    this.startMenuOpen = false,
+    this.windowPreviewGroupKey,
     super.key,
   });
 
@@ -209,7 +219,8 @@ class LiquidTaskbarTabStrip extends StatefulWidget {
   final ValueChanged<int> onActivateOrMinimizeWindow;
   final ValueChanged<int> onLaunchNewInstance;
   final void Function(int hwnd, double anchorX) onShowWindowContextMenu;
-  final void Function(AppWindowItem item, double anchorX)? onShowItemContextMenu;
+  final void Function(AppWindowItem item, double anchorX)?
+  onShowItemContextMenu;
   final ValueChanged<String>? onLaunchAppPath;
   final void Function(AppWindowItem item, double anchorX)? onTapAppItem;
   final void Function(AppWindowItem item, double anchorX)? onHoverAppItem;
@@ -219,6 +230,29 @@ class LiquidTaskbarTabStrip extends StatefulWidget {
   final ValueChanged<int>? onCloseWindow;
   final void Function(String text, double anchorX)? onHoverTooltip;
   final VoidCallback? onHideTooltip;
+
+  /// Reports the Start button's global center so the Start Menu popup can
+  /// unfold outward from the Start icon itself.
+  final ValueChanged<Offset>? onStartAnchorChanged;
+
+  /// Reports the Search button's global center so the Search panel can unfold
+  /// from its own taskbar button selection box too.
+  final ValueChanged<Offset>? onSearchAnchorChanged;
+
+  /// Reports the exact global pointer position of any secondary (right) click
+  /// in the strip before the slot-specific context-menu callback fires.
+  final ValueChanged<Offset>? onSecondaryTapGlobal;
+
+  /// True while the Start Menu overlay is open. The liquid selection lens
+  /// stays parked on the Windows / Start icon in that state and only moves
+  /// when the pointer actually points at another taskbar icon.
+  final bool startMenuOpen;
+
+  /// Effective group key of the app whose multi-window preview panel is open.
+  /// While non-null the liquid selection lens stays parked on that app's icon
+  /// instead of falling back to the currently focused app when the pointer
+  /// moves into the preview panel to pick a window.
+  final String? windowPreviewGroupKey;
 
   @override
   State<LiquidTaskbarTabStrip> createState() => _LiquidTaskbarTabStripState();
@@ -230,19 +264,26 @@ class _LiquidTaskbarTabStripState extends State<LiquidTaskbarTabStrip>
   static const double _minSlotWidth = 30.0;
   static const Duration _enterDuration = Duration(milliseconds: 270);
   static const Duration _exitDuration = Duration(milliseconds: 210);
-  static const EdgeInsets _indicatorExpansion =
-      EdgeInsets.symmetric(horizontal: 7.0, vertical: 3.2);
+  static const EdgeInsets _indicatorExpansion = EdgeInsets.symmetric(
+    horizontal: 7.0,
+    vertical: 3.2,
+  );
 
   final GlobalKey _trackKey = GlobalKey();
   final ScrollController _scrollCtrl = ScrollController();
   final ValueNotifier<int> _entryAnimTick = ValueNotifier<int>(0);
-  final ValueNotifier<double> _scrollOffsetNotifier = ValueNotifier<double>(0.0);
+  final ValueNotifier<double> _scrollOffsetNotifier = ValueNotifier<double>(
+    0.0,
+  );
 
   late final SingleSpringController _trailCtrl;
   late final SingleSpringController _stretchCtrl;
 
   final List<_AnimatedTabEntry> _entries = [];
+  Offset? _reportedStartAnchor;
+  Offset? _reportedSearchAnchor;
   bool _initialEmptyBootstrap = false;
+  bool _searchAnchorReportScheduled = false;
   String? _pendingScrollIntoViewKey;
   String? _lastActiveAppKey;
   _TrackLayoutSnapshot? _lastLayout;
@@ -268,8 +309,10 @@ class _LiquidTaskbarTabStripState extends State<LiquidTaskbarTabStrip>
       widget.barHeightOverride ?? widget.tuning.capsuleHeight;
   double get _baseIconSize =>
       math.min(widget.tuning.iconSize, _barHeight - 16.0).clamp(18.0, 32.0);
-  double get _indicatorBorderRadius => (widget.tuning.cornerRadius - 4.0)
-      .clamp(10.0, (_barHeight * 0.44).clamp(12.0, 28.0));
+  double get _indicatorBorderRadius => (widget.tuning.cornerRadius - 4.0).clamp(
+    10.0,
+    (_barHeight * 0.44).clamp(12.0, 28.0),
+  );
   double get _magnification => widget.tuning.hoverMagnification;
   double get _pinchStrength => widget.tuning.lensPinchStrength;
 
@@ -370,7 +413,8 @@ class _LiquidTaskbarTabStripState extends State<LiquidTaskbarTabStrip>
     if (normalizedX < 0.0) {
       resisted = -((-normalizedX) * resistance).clamp(0.0, maxOverdrag);
     } else if (normalizedX > 1.0) {
-      resisted = 1.0 + ((normalizedX - 1.0) * resistance).clamp(0.0, maxOverdrag);
+      resisted =
+          1.0 + ((normalizedX - 1.0) * resistance).clamp(0.0, maxOverdrag);
     } else {
       resisted = normalizedX;
     }
@@ -394,15 +438,87 @@ class _LiquidTaskbarTabStripState extends State<LiquidTaskbarTabStrip>
     return localCenterX;
   }
 
+  void _scheduleStartAnchorReport(_TrackLayoutSnapshot layout) {
+    if (widget.onStartAnchorChanged == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final renderObject = _trackKey.currentContext?.findRenderObject();
+      if (renderObject is! RenderBox || !renderObject.hasSize) return;
+      final localX = layout.liveSlots.isNotEmpty
+          ? layout.liveSlots.first.centerX
+          : _trackInset + _preferredSlotWidth * 0.5;
+      final anchor = renderObject.localToGlobal(
+        Offset(localX, _barHeight * 0.5),
+      );
+      final prev = _reportedStartAnchor;
+      if (prev != null && (prev - anchor).distance < 0.25) return;
+      _reportedStartAnchor = anchor;
+      widget.onStartAnchorChanged?.call(anchor);
+    });
+  }
+
+  (_AnimatedTabEntry, int)? _previewPinnedEntry() {
+    final groupKey = widget.windowPreviewGroupKey;
+    if (groupKey == null) return null;
+    var liveIdx = 2;
+    for (final e in _entries) {
+      if (e.isExiting) continue;
+      if (e.window.effectiveGroupKey == groupKey) {
+        return (e, liveIdx);
+      }
+      liveIdx++;
+    }
+    return null;
+  }
+
+  void _scheduleSearchAnchorReport(_TrackLayoutSnapshot layout) {
+    if (widget.onSearchAnchorChanged == null || _searchAnchorReportScheduled) {
+      return;
+    }
+    _searchAnchorReportScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _searchAnchorReportScheduled = false;
+      if (!mounted) return;
+      final renderObject = _trackKey.currentContext?.findRenderObject();
+      if (renderObject is! RenderBox || !renderObject.hasSize) return;
+      final localX = layout.liveSlots.length > 1
+          ? layout.liveSlots[1].centerX
+          : _trackInset + _preferredSlotWidth * 1.5;
+      final anchor = renderObject.localToGlobal(
+        Offset(localX, _barHeight * 0.5),
+      );
+      final prev = _reportedSearchAnchor;
+      if (prev != null && (prev - anchor).distance < 0.25) return;
+      _reportedSearchAnchor = anchor;
+      widget.onSearchAnchorChanged?.call(anchor);
+    });
+  }
+
   int _effectiveTargetLiveIndex() {
     final hoveredIdx = _resolveLiveIndexForKey(_hoveredKey);
     if (hoveredIdx != null) {
       _lastValidKey = _hoveredKey!;
       return hoveredIdx;
     }
+    // While the Start Menu is open, keep the selection lens pinned on the
+    // Windows (Start) button instead of following the active app window.
+    // Only an actual hover over another icon (handled above) moves it.
+    if (widget.startMenuOpen) {
+      _lastValidKey = _kStartSlotKey;
+      return 0;
+    }
+    // While a multi-window preview panel is open, keep the lens on the app
+    // being previewed (even after the pointer leaves the taskbar to select a
+    // window) rather than jumping to whatever app currently owns focus.
+    final previewPinned = _previewPinnedEntry();
+    if (previewPinned != null) {
+      _lastValidKey = previewPinned.$1.key;
+      return previewPinned.$2;
+    }
     final activeIdx = _activeWindowLiveIndex;
     if (activeIdx != null) {
-      _lastValidKey = _optimisticSelectedKey ?? _activeWindowKey ?? _kStartSlotKey;
+      _lastValidKey =
+          _optimisticSelectedKey ?? _activeWindowKey ?? _kStartSlotKey;
       return activeIdx;
     }
     final lastIdx = _resolveLiveIndexForKey(_lastValidKey);
@@ -422,11 +538,7 @@ class _LiquidTaskbarTabStripState extends State<LiquidTaskbarTabStrip>
       reverseDuration: _exitDuration,
       value: initialValue,
     );
-    final entry = _AnimatedTabEntry(
-      key: key,
-      window: window,
-      controller: ctrl,
-    );
+    final entry = _AnimatedTabEntry(key: key, window: window, controller: ctrl);
     ctrl.addListener(_onEntryAnimationTick);
     ctrl.addStatusListener((status) => _onEntryAnimationStatus(entry, status));
     return entry;
@@ -440,7 +552,10 @@ class _LiquidTaskbarTabStripState extends State<LiquidTaskbarTabStrip>
     }
   }
 
-  void _onEntryAnimationStatus(_AnimatedTabEntry entry, AnimationStatus status) {
+  void _onEntryAnimationStatus(
+    _AnimatedTabEntry entry,
+    AnimationStatus status,
+  ) {
     if (!entry.isExiting) {
       if (status == AnimationStatus.completed &&
           _pendingScrollIntoViewKey == entry.key) {
@@ -448,7 +563,8 @@ class _LiquidTaskbarTabStripState extends State<LiquidTaskbarTabStrip>
       }
       return;
     }
-    if (status == AnimationStatus.dismissed || entry.controller.value <= 0.001) {
+    if (status == AnimationStatus.dismissed ||
+        entry.controller.value <= 0.001) {
       final removed = _entries.remove(entry);
       if (removed) {
         entry.controller.dispose();
@@ -468,7 +584,10 @@ class _LiquidTaskbarTabStripState extends State<LiquidTaskbarTabStrip>
     }
   }
 
-  void _syncEntries(List<AppWindowItem> nextWindows, {required bool isInitial}) {
+  void _syncEntries(
+    List<AppWindowItem> nextWindows, {
+    required bool isInitial,
+  }) {
     final nextKeys = _computeUniqueKeys(nextWindows);
     if (isInitial) {
       _initialEmptyBootstrap = nextWindows.isEmpty;
@@ -582,7 +701,8 @@ class _LiquidTaskbarTabStripState extends State<LiquidTaskbarTabStrip>
           break;
         }
       }
-      final stillEntering = targetEntry != null &&
+      final stillEntering =
+          targetEntry != null &&
           (targetEntry.controller.isAnimating ||
               targetEntry.controller.value < 0.999);
       if (!stillEntering) {
@@ -618,7 +738,7 @@ class _LiquidTaskbarTabStripState extends State<LiquidTaskbarTabStrip>
           _scrollCtrl.animateTo(
             desiredOffset,
             duration: const Duration(milliseconds: 220),
-            curve: Curves.easeOutCubic,
+            curve: PrismMotion.decelerate,
           );
         }
       }
@@ -896,8 +1016,10 @@ class _LiquidTaskbarTabStripState extends State<LiquidTaskbarTabStrip>
     final viewportTrackW = math.min(contentTrackW, availTrackW);
 
     final idealLeft = (safeMaxW - viewportTrackW) * 0.5;
-    final maxLeftBeforeTray =
-        math.max(leftInset, safeMaxW - rightInset - viewportTrackW);
+    final maxLeftBeforeTray = math.max(
+      leftInset,
+      safeMaxW - rightInset - viewportTrackW,
+    );
     final actualTrackLeft = idealLeft.clamp(leftInset, maxLeftBeforeTray);
 
     final visualSlots = <_VisualSlotGeom>[];
@@ -992,9 +1114,16 @@ class _LiquidTaskbarTabStripState extends State<LiquidTaskbarTabStrip>
       rawRight = live.last.right + overshoot;
     } else {
       final frac = rawTab - baseIndex;
-      rawLeft = ui.lerpDouble(live[baseIndex].left, live[baseIndex + 1].left, frac)!;
-      rawRight =
-          ui.lerpDouble(live[baseIndex].right, live[baseIndex + 1].right, frac)!;
+      rawLeft = ui.lerpDouble(
+        live[baseIndex].left,
+        live[baseIndex + 1].left,
+        frac,
+      )!;
+      rawRight = ui.lerpDouble(
+        live[baseIndex].right,
+        live[baseIndex + 1].right,
+        frac,
+      )!;
     }
 
     // Keep pill visually well-proportioned if targeting a just-entering slot.
@@ -1046,7 +1175,10 @@ class _LiquidTaskbarTabStripState extends State<LiquidTaskbarTabStrip>
     var right = cx + halfW;
     if (!_isDragging && trackWidth > 20.0) {
       left = left.clamp(1.25, math.max(1.25, trackWidth - 17.25));
-      right = right.clamp(left + 16.0, math.max(left + 16.0, trackWidth - 1.25));
+      right = right.clamp(
+        left + 16.0,
+        math.max(left + 16.0, trackWidth - 1.25),
+      );
     }
 
     return Rect.fromLTRB(left, cy - halfH, right, cy + halfH);
@@ -1068,8 +1200,10 @@ class _LiquidTaskbarTabStripState extends State<LiquidTaskbarTabStrip>
 
     final vLeft = (scrollOffset / contentW).clamp(0.0, 1.0);
     final vRight = ((scrollOffset + viewW) / contentW).clamp(0.0, 1.0);
-    final fadeFrac =
-        (16.0 / contentW).clamp(0.004, math.max(0.004, (vRight - vLeft) * 0.22));
+    final fadeFrac = (16.0 / contentW).clamp(
+      0.004,
+      math.max(0.004, (vRight - vLeft) * 0.22),
+    );
     // Applied ONLY to icon/indicator layers (never wrapping the BackdropFilter
     // lens layer) so Impeller backdrop sampling stays 100% aligned.
     return ShaderMask(
@@ -1115,11 +1249,14 @@ class _LiquidTaskbarTabStripState extends State<LiquidTaskbarTabStrip>
           builder: (context, _) {
             final layout = _resolveLayout(maxWidth);
             _lastLayout = layout;
+            _scheduleStartAnchorReport(layout);
+            _scheduleSearchAnchorReport(layout);
             final liveCount = layout.liveCount;
             final trackWidth = layout.contentTrackWidth;
             final hasActiveSlot = _activeWindowLiveIndex != null;
-            final scrollOffset =
-                _scrollCtrl.hasClients ? _scrollCtrl.offset : 0.0;
+            final scrollOffset = _scrollCtrl.hasClients
+                ? _scrollCtrl.offset
+                : 0.0;
 
             final Rect? lensClipBounds = layout.needsScroll
                 ? Rect.fromLTRB(
@@ -1140,8 +1277,10 @@ class _LiquidTaskbarTabStripState extends State<LiquidTaskbarTabStrip>
                     : SystemMouseCursors.click,
                 onEnter: (event) {
                   if (_isDragging) return;
-                  final nextIdx =
-                      _liveSlotFromLocalDx(event.localPosition.dx, layout);
+                  final nextIdx = _liveSlotFromLocalDx(
+                    event.localPosition.dx,
+                    layout,
+                  );
                   final nextKey = layout.liveSlots[nextIdx].slot.key;
                   if (_hoveredKey != nextKey) {
                     setState(() {
@@ -1153,8 +1292,10 @@ class _LiquidTaskbarTabStripState extends State<LiquidTaskbarTabStrip>
                 },
                 onHover: (event) {
                   if (_isDragging) return;
-                  final nextIdx =
-                      _liveSlotFromLocalDx(event.localPosition.dx, layout);
+                  final nextIdx = _liveSlotFromLocalDx(
+                    event.localPosition.dx,
+                    layout,
+                  );
                   final nextKey = layout.liveSlots[nextIdx].slot.key;
                   if (_hoveredKey != nextKey) {
                     setState(() {
@@ -1196,8 +1337,10 @@ class _LiquidTaskbarTabStripState extends State<LiquidTaskbarTabStrip>
                   onPointerDown: (event) {
                     widget.onHideTooltip?.call();
                     if (event.buttons == kMiddleMouseButton) {
-                      final liveIdx =
-                          _liveSlotFromLocalDx(event.localPosition.dx, layout);
+                      final liveIdx = _liveSlotFromLocalDx(
+                        event.localPosition.dx,
+                        layout,
+                      );
                       final slot = layout.liveSlots[liveIdx].slot;
                       if (slot.kind == _SlotKind.app && slot.window != null) {
                         final win = slot.window!;
@@ -1240,6 +1383,7 @@ class _LiquidTaskbarTabStripState extends State<LiquidTaskbarTabStrip>
                     },
                     onSecondaryTapUp: (details) {
                       widget.onHideTooltip?.call();
+                      widget.onSecondaryTapGlobal?.call(details.globalPosition);
                       final liveIdx = _liveSlotFromLocalDx(
                         details.localPosition.dx,
                         layout,
@@ -1290,8 +1434,10 @@ class _LiquidTaskbarTabStripState extends State<LiquidTaskbarTabStrip>
                           ((_dragAlign ?? _currentTargetAlign) + 1.0) / 2.0;
                       final velocityRel =
                           details.velocity.pixelsPerSecond.dx / trackWidth;
-                      final projected =
-                          (relX + velocityRel * 0.12).clamp(0.0, 1.0);
+                      final projected = (relX + velocityRel * 0.12).clamp(
+                        0.0,
+                        1.0,
+                      );
                       final targetSlot = (projected * (liveCount - 1))
                           .round()
                           .clamp(0, liveCount - 1);
@@ -1320,8 +1466,10 @@ class _LiquidTaskbarTabStripState extends State<LiquidTaskbarTabStrip>
                       ),
                       builder: (context, leadValue, velocity, _) {
                         return AnimatedBuilder(
-                          animation:
-                              Listenable.merge([_trailCtrl, _stretchCtrl]),
+                          animation: Listenable.merge([
+                            _trailCtrl,
+                            _stretchCtrl,
+                          ]),
                           builder: (context, _) {
                             final jelly = jellyPhysics.enabled
                                 ? IndicatorJelly.resolve(
@@ -1336,7 +1484,11 @@ class _LiquidTaskbarTabStripState extends State<LiquidTaskbarTabStrip>
                                   )
                                 : IndicatorJelly.identity;
 
-                            final effectiveVisible = hasActiveSlot ||
+                            final previewPinned = _previewPinnedEntry() != null;
+                            final effectiveVisible =
+                                widget.startMenuOpen ||
+                                previewPinned ||
+                                hasActiveSlot ||
                                 _hoveredKey != null ||
                                 _isDragging ||
                                 _isPressed ||
@@ -1352,7 +1504,9 @@ class _LiquidTaskbarTabStripState extends State<LiquidTaskbarTabStrip>
                                 _tapPulseActive ||
                                 isMoving) {
                               thicknessTarget = 1.0;
-                            } else if (_hoveredKey != null) {
+                            } else if (_hoveredKey != null ||
+                                widget.startMenuOpen ||
+                                previewPinned) {
                               thicknessTarget = 0.92;
                             } else {
                               thicknessTarget = 0.0;
@@ -1364,19 +1518,21 @@ class _LiquidTaskbarTabStripState extends State<LiquidTaskbarTabStrip>
                               ),
                               value: thicknessTarget,
                               builder: (context, thickness, _) {
-                                final clampedThickness =
-                                    thickness.clamp(0.0, 1.0);
+                                final clampedThickness = thickness.clamp(
+                                  0.0,
+                                  1.0,
+                                );
                                 final pillTabIndex = liveCount <= 1
                                     ? 0.0
                                     : ((leadValue + 1.0) * 0.5) *
-                                        (liveCount - 1);
+                                          (liveCount - 1);
                                 final maxScale = effectiveVisible
                                     ? (ui.lerpDouble(
-                                          1.0,
-                                          _magnification,
-                                          clampedThickness,
-                                        ) ??
-                                        1.0)
+                                            1.0,
+                                            _magnification,
+                                            clampedThickness,
+                                          ) ??
+                                          1.0)
                                     : 1.0;
 
                                 final restingPillRect = effectiveVisible
@@ -1389,9 +1545,9 @@ class _LiquidTaskbarTabStripState extends State<LiquidTaskbarTabStrip>
                                     : Rect.zero;
                                 final lensPillRect =
                                     (effectiveVisible &&
-                                            clampedThickness > 0.02)
-                                        ? restingPillRect
-                                        : Rect.zero;
+                                        clampedThickness > 0.02)
+                                    ? restingPillRect
+                                    : Rect.zero;
 
                                 final iconRow = _maybeWrapIconEdgeFade(
                                   layout: layout,
@@ -1556,7 +1712,8 @@ class _LiquidTaskbarTabStripState extends State<LiquidTaskbarTabStrip>
     required double pillTabIndex,
     required double maxScale,
   }) {
-    final proximityScale = (!v.isExiting && maxScale > 1.001 && v.liveIndex >= 0)
+    final proximityScale =
+        (!v.isExiting && maxScale > 1.001 && v.liveIndex >= 0)
         ? _tabProximityScale(pillTabIndex, v.liveIndex, maxScale)
         : 1.0;
 
@@ -1577,7 +1734,10 @@ class _LiquidTaskbarTabStripState extends State<LiquidTaskbarTabStrip>
       content = Transform.scale(scale: combinedScale, child: content);
     }
     if (animDy.abs() > 0.05) {
-      content = Transform.translate(offset: Offset(0.0, animDy), child: content);
+      content = Transform.translate(
+        offset: Offset(0.0, animDy),
+        child: content,
+      );
     }
     if (animOpacity < 0.999) {
       content = Opacity(opacity: animOpacity, child: content);
@@ -1636,13 +1796,13 @@ class _LiquidTaskbarTabStripState extends State<LiquidTaskbarTabStrip>
     final indicatorColor = isActiveApp
         ? const Color(0xFF0A84FF)
         : (widget.isDarkGlass
-            ? Colors.white.withValues(alpha: isHovered ? 0.90 : 0.68)
-            : Colors.white.withValues(alpha: isHovered ? 0.96 : 0.84));
+              ? Colors.white.withValues(alpha: isHovered ? 0.90 : 0.68)
+              : Colors.white.withValues(alpha: isHovered ? 0.96 : 0.84));
     final secondaryColor = isActiveApp
         ? const Color(0xFF0A84FF).withValues(alpha: 0.56)
         : (widget.isDarkGlass
-            ? Colors.white.withValues(alpha: isHovered ? 0.56 : 0.40)
-            : Colors.white.withValues(alpha: isHovered ? 0.68 : 0.52));
+              ? Colors.white.withValues(alpha: isHovered ? 0.56 : 0.40)
+              : Colors.white.withValues(alpha: isHovered ? 0.68 : 0.52));
     final pillHeight = isActiveApp ? 3.0 : 2.5;
     final glowShadow = isActiveApp
         ? [
@@ -1659,7 +1819,7 @@ class _LiquidTaskbarTabStripState extends State<LiquidTaskbarTabStrip>
             children: [
               AnimatedContainer(
                 duration: const Duration(milliseconds: 180),
-                curve: Curves.easeOutCubic,
+                curve: PrismMotion.emphasizedDecelerate,
                 width: isActiveApp ? 13.5 : (isHovered ? 9.5 : 7.5),
                 height: pillHeight,
                 decoration: BoxDecoration(
@@ -1671,7 +1831,7 @@ class _LiquidTaskbarTabStripState extends State<LiquidTaskbarTabStrip>
               const SizedBox(width: 2.5),
               AnimatedContainer(
                 duration: const Duration(milliseconds: 180),
-                curve: Curves.easeOutCubic,
+                curve: PrismMotion.emphasizedDecelerate,
                 width: isActiveApp ? 4.5 : (isHovered ? 4.0 : 3.5),
                 height: pillHeight,
                 decoration: BoxDecoration(
@@ -1683,7 +1843,7 @@ class _LiquidTaskbarTabStripState extends State<LiquidTaskbarTabStrip>
           )
         : AnimatedContainer(
             duration: const Duration(milliseconds: 180),
-            curve: Curves.easeOutCubic,
+            curve: PrismMotion.emphasizedDecelerate,
             width: isRunning
                 ? (isActiveApp ? 16.0 : (isHovered ? 11.0 : 8.0))
                 : 0.0,
@@ -1697,11 +1857,11 @@ class _LiquidTaskbarTabStripState extends State<LiquidTaskbarTabStrip>
 
     Widget animatedPill = AnimatedOpacity(
       duration: const Duration(milliseconds: 190),
-      curve: Curves.easeOutCubic,
+      curve: PrismMotion.decelerate,
       opacity: isRunning ? 1.0 : 0.0,
       child: AnimatedScale(
         duration: const Duration(milliseconds: 200),
-        curve: Curves.easeOutCubic,
+        curve: PrismMotion.popCurve,
         scale: isRunning ? 1.0 : 0.4,
         child: pill,
       ),
@@ -1741,7 +1901,7 @@ class _LiquidTaskbarTabStripState extends State<LiquidTaskbarTabStrip>
         iconWidget = Center(
           child: AnimatedPadding(
             duration: const Duration(milliseconds: 180),
-            curve: Curves.easeOutCubic,
+            curve: PrismMotion.emphasizedDecelerate,
             padding: EdgeInsets.only(
               bottom: isRunningApp ? iconBottomPad : 0.0,
             ),
@@ -1750,10 +1910,7 @@ class _LiquidTaskbarTabStripState extends State<LiquidTaskbarTabStrip>
         );
     }
 
-    return SizedBox(
-      height: _barHeight,
-      child: iconWidget,
-    );
+    return SizedBox(height: _barHeight, child: iconWidget);
   }
 
   Widget _buildAppIcon(AppWindowItem win, double iconSize) {
@@ -1792,32 +1949,28 @@ class _LiquidTaskbarTabStripState extends State<LiquidTaskbarTabStrip>
   Widget _fallbackGlyph(String exePath, double iconSize) {
     final lower = exePath.toLowerCase();
     if (lower.endsWith('explorer.exe')) {
-      return _demoBadgeIcon(
-        Icons.folder_rounded,
-        const [Color(0xFFFBBF24), Color(0xFFF59E0B)],
-        iconSize,
-      );
+      return _demoBadgeIcon(Icons.folder_rounded, const [
+        Color(0xFFFBBF24),
+        Color(0xFFF59E0B),
+      ], iconSize);
     }
     if (lower.endsWith('msedge.exe')) {
-      return _demoBadgeIcon(
-        Icons.public_rounded,
-        const [Color(0xFF38BDF8), Color(0xFF0284C7)],
-        iconSize,
-      );
+      return _demoBadgeIcon(Icons.public_rounded, const [
+        Color(0xFF38BDF8),
+        Color(0xFF0284C7),
+      ], iconSize);
     }
     if (lower.endsWith('code.exe')) {
-      return _demoBadgeIcon(
-        Icons.code_rounded,
-        const [Color(0xFF60A5FA), Color(0xFF2563EB)],
-        iconSize,
-      );
+      return _demoBadgeIcon(Icons.code_rounded, const [
+        Color(0xFF60A5FA),
+        Color(0xFF2563EB),
+      ], iconSize);
     }
     if (lower.endsWith('wt.exe')) {
-      return _demoBadgeIcon(
-        Icons.terminal_rounded,
-        const [Color(0xFF818CF8), Color(0xFF4F46E5)],
-        iconSize,
-      );
+      return _demoBadgeIcon(Icons.terminal_rounded, const [
+        Color(0xFF818CF8),
+        Color(0xFF4F46E5),
+      ], iconSize);
     }
     return Icon(
       Icons.apps_rounded,

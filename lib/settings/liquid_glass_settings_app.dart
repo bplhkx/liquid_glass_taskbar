@@ -6,6 +6,7 @@ import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../models/taskbar_models.dart';
+import '../motion/prism_motion.dart';
 import '../services/native_bridge.dart';
 
 enum _SettingsSection {
@@ -13,6 +14,7 @@ enum _SettingsSection {
   optics,
   layout,
   motion,
+  startMenuSize,
   desktop,
   startup,
 }
@@ -30,10 +32,7 @@ class _SidebarEntry {
 }
 
 class _SidebarGroup {
-  const _SidebarGroup({
-    required this.header,
-    required this.entries,
-  });
+  const _SidebarGroup({required this.header, required this.entries});
 
   final String header;
   final List<_SidebarEntry> entries;
@@ -68,6 +67,11 @@ const List<_SidebarGroup> _kSidebarGroups = [
         title: '透镜动效',
         subtitle: '放大倍率与弹性反馈',
       ),
+      _SidebarEntry(
+        section: _SettingsSection.startMenuSize,
+        title: '开始菜单尺寸',
+        subtitle: '面板尺寸与图标比例',
+      ),
     ],
   ),
   _SidebarGroup(
@@ -93,10 +97,7 @@ const List<_SidebarGroup> _kSidebarGroups = [
 /// detail pane with far-right full-area scrolling) rendered over a shared
 /// `AdaptiveLiquidGlassLayer` on a frameless DWM rounded window.
 class LiquidGlassSettingsApp extends StatefulWidget {
-  const LiquidGlassSettingsApp({
-    this.enableNativeBridge = true,
-    super.key,
-  });
+  const LiquidGlassSettingsApp({this.enableNativeBridge = true, super.key});
 
   final bool enableNativeBridge;
 
@@ -300,8 +301,9 @@ class _LiquidGlassSettingsAppState extends State<LiquidGlassSettingsApp> {
     final status = await NativeBridge.instance.getElevationStatus();
     if (!mounted || _elevationBusy) return;
     final nextElevated = status.taskbarRunning && status.isElevated;
-    final nextBackend =
-        status.taskbarRunning ? status.captureBackend : 'offline';
+    final nextBackend = status.taskbarRunning
+        ? status.captureBackend
+        : 'offline';
     final nextVisible = status.taskbarRunning && status.screenshotVisible;
     if (status.taskbarRunning != _taskbarConnected ||
         nextElevated != _taskbarElevated ||
@@ -442,9 +444,7 @@ class _LiquidGlassSettingsAppState extends State<LiquidGlassSettingsApp> {
             fit: StackFit.expand,
             children: [
               // Minimalist Apple Studio neutral backdrop
-              Positioned.fill(
-                child: _AmbientGlassBackdrop(isDark: isDark),
-              ),
+              Positioned.fill(child: _AmbientGlassBackdrop(isDark: isDark)),
 
               // Direct-to-surface iPadOS split-view (text stays OUTSIDE any
               // offscreen AdaptiveLiquidGlassLayer RepaintBoundary for crisp rendering)
@@ -453,9 +453,7 @@ class _LiquidGlassSettingsAppState extends State<LiquidGlassSettingsApp> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     _buildIPadSidebar(isDark, fg, subFg),
-                    Expanded(
-                      child: _buildDetailPane(isDark, fg, subFg),
-                    ),
+                    Expanded(child: _buildDetailPane(isDark, fg, subFg)),
                   ],
                 ),
               ),
@@ -484,9 +482,7 @@ class _LiquidGlassSettingsAppState extends State<LiquidGlassSettingsApp> {
       width: 242,
       decoration: BoxDecoration(
         color: sidebarBg,
-        border: Border(
-          right: BorderSide(color: sidebarEdge, width: 0.8),
-        ),
+        border: Border(right: BorderSide(color: sidebarEdge, width: 0.8)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -655,6 +651,11 @@ class _LiquidGlassSettingsAppState extends State<LiquidGlassSettingsApp> {
       _SettingsSection.optics => _buildOpticsSection(isDark, fg, subFg),
       _SettingsSection.layout => _buildLayoutSection(isDark, fg, subFg),
       _SettingsSection.motion => _buildMotionSection(isDark, fg, subFg),
+      _SettingsSection.startMenuSize => _buildStartMenuSizeSection(
+        isDark,
+        fg,
+        subFg,
+      ),
       _SettingsSection.desktop => _buildDesktopSection(isDark, fg, subFg),
       _SettingsSection.startup => _buildStartupSection(isDark, fg, subFg),
     };
@@ -667,9 +668,7 @@ class _LiquidGlassSettingsAppState extends State<LiquidGlassSettingsApp> {
           height: 50,
           child: Row(
             children: [
-              Expanded(
-                child: _dragRegion(child: const SizedBox.expand()),
-              ),
+              Expanded(child: _dragRegion(child: const SizedBox.expand())),
               Padding(
                 padding: const EdgeInsets.only(right: 16),
                 child: Row(
@@ -718,7 +717,8 @@ class _LiquidGlassSettingsAppState extends State<LiquidGlassSettingsApp> {
           child: ScrollbarTheme(
             data: ScrollbarThemeData(
               thumbColor: WidgetStateProperty.resolveWith((states) {
-                final hovered = states.contains(WidgetState.hovered) ||
+                final hovered =
+                    states.contains(WidgetState.hovered) ||
                     states.contains(WidgetState.dragged);
                 return (isDark ? Colors.white : const Color(0xFF0F172A))
                     .withValues(alpha: hovered ? 0.36 : 0.20);
@@ -783,7 +783,18 @@ class _LiquidGlassSettingsAppState extends State<LiquidGlassSettingsApp> {
                             ],
                           ),
                         ),
-                        ...sections,
+                        PrismFadeThroughSwitcher(
+                          duration: PrismMotion.common,
+                          expand: false,
+                          alignment: Alignment.topLeft,
+                          child: KeyedSubtree(
+                            key: ValueKey<_SettingsSection>(_selectedSection),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: sections,
+                            ),
+                          ),
+                        ),
                       ],
                     ),
                   ),
@@ -929,7 +940,8 @@ class _LiquidGlassSettingsAppState extends State<LiquidGlassSettingsApp> {
             isDark: isDark,
             fg: fg,
             subFg: subFg,
-            onChanged: (v) => _updateConfig(_config.copyWith(refractiveIndex: v)),
+            onChanged: (v) =>
+                _updateConfig(_config.copyWith(refractiveIndex: v)),
           ),
           _CardDivider(isDark: isDark),
           _SliderRow(
@@ -1002,7 +1014,8 @@ class _LiquidGlassSettingsAppState extends State<LiquidGlassSettingsApp> {
             isDark: isDark,
             fg: fg,
             subFg: subFg,
-            onChanged: (v) => _updateConfig(_config.copyWith(lightIntensity: v)),
+            onChanged: (v) =>
+                _updateConfig(_config.copyWith(lightIntensity: v)),
           ),
           _CardDivider(isDark: isDark),
           _SliderRow(
@@ -1037,6 +1050,32 @@ class _LiquidGlassSettingsAppState extends State<LiquidGlassSettingsApp> {
             subFg: subFg,
             onChanged: (v) => _updateConfig(
               _config.copyWith(dockOnMaximize: v),
+              immediate: true,
+            ),
+          ),
+          _CardDivider(isDark: isDark),
+          _SwitchRow(
+            title: '显示桌面按钮',
+            subtitle: '在任务栏最右侧显示一键最小化或恢复所有窗口的按钮',
+            value: _config.showDesktopButton,
+            isDark: isDark,
+            fg: fg,
+            subFg: subFg,
+            onChanged: (v) => _updateConfig(
+              _config.copyWith(showDesktopButton: v),
+              immediate: true,
+            ),
+          ),
+          _CardDivider(isDark: isDark),
+          _SwitchRow(
+            title: '锁定任务栏',
+            subtitle: '防止误触拖动 Dock 栏',
+            value: _config.lockTaskbar,
+            isDark: isDark,
+            fg: fg,
+            subFg: subFg,
+            onChanged: (v) => _updateConfig(
+              _config.copyWith(lockTaskbar: v),
               immediate: true,
             ),
           ),
@@ -1148,6 +1187,98 @@ class _LiquidGlassSettingsAppState extends State<LiquidGlassSettingsApp> {
     ];
   }
 
+  List<Widget> _buildStartMenuSizeSection(bool isDark, Color fg, Color subFg) {
+    final spec = StartMenuLayoutSpec.of(_config.startMenuSize);
+    return [
+      _SectionTitle('尺寸档位', subFg),
+      const SizedBox(height: 10),
+      LayoutBuilder(
+        builder: (context, constraints) {
+          final sizes = StartMenuSize.values;
+          Widget card(int index) => _StartMenuSizeCard(
+            spec: StartMenuLayoutSpec.of(sizes[index]),
+            selected: _config.startMenuSize == sizes[index],
+            isDark: isDark,
+            fg: fg,
+            subFg: subFg,
+            onTap: () => _updateConfig(
+              _config.copyWith(startMenuSize: sizes[index]),
+              immediate: true,
+            ),
+          );
+          if (constraints.maxWidth >= 520) {
+            return Row(
+              children: [
+                for (var i = 0; i < sizes.length; i++) ...[
+                  if (i > 0) const SizedBox(width: 10),
+                  Expanded(child: card(i)),
+                ],
+              ],
+            );
+          }
+          return Column(
+            children: [
+              Row(
+                children: [
+                  Expanded(child: card(0)),
+                  const SizedBox(width: 10),
+                  Expanded(child: card(1)),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(child: card(2)),
+                  const SizedBox(width: 10),
+                  Expanded(child: card(3)),
+                ],
+              ),
+            ],
+          );
+        },
+      ),
+      const SizedBox(height: 22),
+      _SectionTitle('当前规格', subFg),
+      const SizedBox(height: 10),
+      _GlassSurfaceCard(
+        isDark: isDark,
+        children: [
+          _SpecRow(
+            title: '面板尺寸',
+            value: '${spec.width.round()} × ${spec.height.round()} px',
+            isDark: isDark,
+            fg: fg,
+            subFg: subFg,
+          ),
+          _CardDivider(isDark: isDark),
+          _SpecRow(
+            title: '圆角',
+            value: '${spec.radius.round()} px',
+            isDark: isDark,
+            fg: fg,
+            subFg: subFg,
+          ),
+          _CardDivider(isDark: isDark),
+          _SpecRow(
+            title: '图标与网格',
+            value: '图标 ×${spec.scale.toStringAsFixed(2)} · ${spec.columns} 列',
+            isDark: isDark,
+            fg: fg,
+            subFg: subFg,
+          ),
+          _CardDivider(isDark: isDark),
+          _SpecRow(
+            title: '文件夹与索引',
+            value: '文件夹 ${spec.folderColumns} 列 · 字母索引 ${spec.letterColumns} 列',
+            isDark: isDark,
+            fg: fg,
+            subFg: subFg,
+          ),
+        ],
+      ),
+    ];
+  }
+
   List<Widget> _buildMotionSection(bool isDark, Color fg, Color subFg) {
     return [
       _SectionTitle('液态透镜', subFg),
@@ -1211,6 +1342,19 @@ class _LiquidGlassSettingsAppState extends State<LiquidGlassSettingsApp> {
               immediate: true,
             ),
           ),
+          _CardDivider(isDark: isDark),
+          _SwitchRow(
+            title: '弹出菜单圆角果冻动画',
+            subtitle: '从锚点展开并回弹圆角',
+            value: _config.enablePopupJellyAnimation,
+            isDark: isDark,
+            fg: fg,
+            subFg: subFg,
+            onChanged: (v) => _updateConfig(
+              _config.copyWith(enablePopupJellyAnimation: v),
+              immediate: true,
+            ),
+          ),
         ],
       ),
     ];
@@ -1228,10 +1372,10 @@ class _LiquidGlassSettingsAppState extends State<LiquidGlassSettingsApp> {
             subtitle: !widget.enableNativeBridge
                 ? null
                 : (_everythingStatus.running
-                    ? 'Everything 运行中'
-                    : (_everythingStatus.installed
-                        ? '已安装，未运行'
-                        : '未检测到 Everything')),
+                      ? 'Everything 运行中'
+                      : (_everythingStatus.installed
+                            ? '已安装，未运行'
+                            : '未检测到 Everything')),
             value: _config.enableEverythingSearch,
             isDark: isDark,
             fg: fg,
@@ -1353,10 +1497,12 @@ class _LiquidGlassSettingsAppState extends State<LiquidGlassSettingsApp> {
     final Color statusColor = taskbarOffline
         ? subFg
         : (_taskbarElevated
-            ? const Color(0xFF34C759)
-            : const Color(0xFFFF9F0A));
+              ? const Color(0xFF34C759)
+              : const Color(0xFFFF9F0A));
     final bool captureOk =
-        !taskbarOffline && _captureBackend == 'magnification' && _screenshotVisible;
+        !taskbarOffline &&
+        _captureBackend == 'magnification' &&
+        _screenshotVisible;
     final Color captureColor = taskbarOffline
         ? subFg
         : (captureOk ? const Color(0xFF34C759) : const Color(0xFFFF9F0A));
@@ -1386,8 +1532,8 @@ class _LiquidGlassSettingsAppState extends State<LiquidGlassSettingsApp> {
                         taskbarOffline
                             ? Icons.power_off_rounded
                             : (_taskbarElevated
-                                ? Icons.verified_user_rounded
-                                : Icons.shield_outlined),
+                                  ? Icons.verified_user_rounded
+                                  : Icons.shield_outlined),
                         size: 18,
                         color: statusColor,
                       ),
@@ -1412,8 +1558,8 @@ class _LiquidGlassSettingsAppState extends State<LiquidGlassSettingsApp> {
                             taskbarOffline
                                 ? '启动任务栏后可切换'
                                 : (_taskbarElevated
-                                    ? '支持操控高权限窗口，子应用自动降权'
-                                    : '提权后可操控高权限窗口'),
+                                      ? '支持操控高权限窗口，子应用自动降权'
+                                      : '提权后可操控高权限窗口'),
                             style: TextStyle(
                               color: subFg,
                               fontSize: 11.5,
@@ -1460,13 +1606,11 @@ class _LiquidGlassSettingsAppState extends State<LiquidGlassSettingsApp> {
                         icon: _elevationBusy
                             ? Icons.hourglass_top_rounded
                             : (_taskbarElevated
-                                ? Icons.person_outline_rounded
-                                : Icons.admin_panel_settings_rounded),
+                                  ? Icons.person_outline_rounded
+                                  : Icons.admin_panel_settings_rounded),
                         label: _elevationBusy
                             ? '正在重启…'
-                            : (_taskbarElevated
-                                ? '切换为标准权限'
-                                : '以管理员身份重启'),
+                            : (_taskbarElevated ? '切换为标准权限' : '以管理员身份重启'),
                         isDark: isDark,
                         fg: _taskbarElevated ? fg : const Color(0xFF0A84FF),
                         onTap: () {
@@ -1482,10 +1626,7 @@ class _LiquidGlassSettingsAppState extends State<LiquidGlassSettingsApp> {
                   const SizedBox(height: 8),
                   Text(
                     _elevationFeedback!,
-                    style: TextStyle(
-                      color: subFg,
-                      fontSize: 11.5,
-                    ),
+                    style: TextStyle(color: subFg, fontSize: 11.5),
                   ),
                 ],
               ],
@@ -1519,8 +1660,8 @@ class _LiquidGlassSettingsAppState extends State<LiquidGlassSettingsApp> {
                         taskbarOffline
                             ? Icons.screenshot_monitor_rounded
                             : (captureOk
-                                ? Icons.screenshot_monitor_rounded
-                                : Icons.visibility_off_rounded),
+                                  ? Icons.screenshot_monitor_rounded
+                                  : Icons.visibility_off_rounded),
                         size: 18,
                         color: captureColor,
                       ),
@@ -1544,9 +1685,7 @@ class _LiquidGlassSettingsAppState extends State<LiquidGlassSettingsApp> {
                           Text(
                             taskbarOffline
                                 ? '启动后自动检测'
-                                : (captureOk
-                                    ? 'Magnification'
-                                    : 'GDI 兼容模式'),
+                                : (captureOk ? 'Magnification' : 'GDI 兼容模式'),
                             style: TextStyle(
                               color: subFg,
                               fontSize: 11.5,
@@ -1573,9 +1712,7 @@ class _LiquidGlassSettingsAppState extends State<LiquidGlassSettingsApp> {
                         ),
                       ),
                       child: Text(
-                        taskbarOffline
-                            ? '未运行'
-                            : (captureOk ? '正常' : '已降级'),
+                        taskbarOffline ? '未运行' : (captureOk ? '正常' : '已降级'),
                         style: TextStyle(
                           color: captureColor,
                           fontSize: 11,
@@ -1622,8 +1759,8 @@ class _LiquidGlassSettingsAppState extends State<LiquidGlassSettingsApp> {
             title: '开机自动启动',
             subtitle: _launchAtStartup
                 ? (_startupUseScheduledTask
-                    ? (_startupRunElevated ? '计划任务 · 管理员' : '计划任务')
-                    : '注册表')
+                      ? (_startupRunElevated ? '计划任务 · 管理员' : '计划任务')
+                      : '注册表')
                 : null,
             value: _launchAtStartup,
             enabled: !_startupBusy,
@@ -1744,10 +1881,10 @@ class _SidebarIndexTileState extends State<_SidebarIndexTile> {
     final bgColor = widget.selected
         ? const Color(0xFF0A84FF)
         : (_hovered
-            ? (widget.isDark
-                ? Colors.white.withValues(alpha: 0.08)
-                : const Color(0xFF0F172A).withValues(alpha: 0.06))
-            : Colors.transparent);
+              ? (widget.isDark
+                    ? Colors.white.withValues(alpha: 0.08)
+                    : const Color(0xFF0F172A).withValues(alpha: 0.06))
+              : Colors.transparent);
     final labelColor = widget.selected ? Colors.white : widget.fg;
 
     return MouseRegion(
@@ -1759,7 +1896,7 @@ class _SidebarIndexTileState extends State<_SidebarIndexTile> {
         onTap: widget.onTap,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 140),
-          curve: Curves.easeOutCubic,
+          curve: PrismMotion.decelerate,
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
           decoration: BoxDecoration(
             color: bgColor,
@@ -1790,8 +1927,9 @@ class _SidebarIndexTileState extends State<_SidebarIndexTile> {
                   style: TextStyle(
                     color: labelColor,
                     fontSize: 13.5,
-                    fontWeight:
-                        widget.selected ? FontWeight.w600 : FontWeight.w500,
+                    fontWeight: widget.selected
+                        ? FontWeight.w600
+                        : FontWeight.w500,
                   ),
                 ),
               ),
@@ -1825,29 +1963,18 @@ class _IPadOsSettingIcon extends StatelessWidget {
     }
     return switch (section) {
       _SettingsSection.appearance => const [
-          Color(0xFF38BDF8),
-          Color(0xFF007AFF),
-        ],
-      _SettingsSection.optics => const [
-          Color(0xFFA855F7),
-          Color(0xFF6366F1),
-        ],
-      _SettingsSection.layout => const [
-          Color(0xFF2DD4BF),
-          Color(0xFF059669),
-        ],
-      _SettingsSection.motion => const [
-          Color(0xFFFBBF24),
-          Color(0xFFF97316),
-        ],
-      _SettingsSection.desktop => const [
-          Color(0xFF60A5FA),
-          Color(0xFF2563EB),
-        ],
-      _SettingsSection.startup => const [
-          Color(0xFF4ADE80),
-          Color(0xFF16A34A),
-        ],
+        Color(0xFF38BDF8),
+        Color(0xFF007AFF),
+      ],
+      _SettingsSection.optics => const [Color(0xFFA855F7), Color(0xFF6366F1)],
+      _SettingsSection.layout => const [Color(0xFF2DD4BF), Color(0xFF059669)],
+      _SettingsSection.motion => const [Color(0xFFFBBF24), Color(0xFFF97316)],
+      _SettingsSection.startMenuSize => const [
+        Color(0xFF818CF8),
+        Color(0xFF4F46E5),
+      ],
+      _SettingsSection.desktop => const [Color(0xFF60A5FA), Color(0xFF2563EB)],
+      _SettingsSection.startup => const [Color(0xFF4ADE80), Color(0xFF16A34A)],
     };
   }
 
@@ -1867,13 +1994,13 @@ class _IPadOsSettingIcon extends StatelessWidget {
         ),
         borderRadius: BorderRadius.circular(radius),
         border: Border.all(
-          color: Colors.white.withValues(alpha: invertForSelected ? 0.34 : 0.24),
+          color: Colors.white.withValues(
+            alpha: invertForSelected ? 0.34 : 0.24,
+          ),
           width: 0.7,
         ),
       ),
-      child: CustomPaint(
-        painter: _IPadOsGlyphPainter(section: section),
-      ),
+      child: CustomPaint(painter: _IPadOsGlyphPainter(section: section)),
     );
   }
 }
@@ -1937,12 +2064,7 @@ class _IPadOsGlyphPainter extends CustomPainter {
         canvas.drawRRect(dock, stroke);
         for (var i = 0; i < 3; i++) {
           final tile = RRect.fromRectAndRadius(
-            Rect.fromLTWH(
-              s * (0.24 + i * 0.20),
-              s * 0.44,
-              s * 0.12,
-              s * 0.14,
-            ),
+            Rect.fromLTWH(s * (0.24 + i * 0.20), s * 0.44, s * 0.12, s * 0.14),
             Radius.circular(s * 0.035),
           );
           canvas.drawRRect(tile, fill);
@@ -1965,6 +2087,29 @@ class _IPadOsGlyphPainter extends CustomPainter {
           false,
           stroke,
         );
+
+      case _SettingsSection.startMenuSize:
+        // Start menu layout grid with a highlighted size-preset frame
+        final frame = RRect.fromRectAndRadius(
+          Rect.fromLTWH(s * 0.18, s * 0.18, s * 0.64, s * 0.64),
+          Radius.circular(s * 0.13),
+        );
+        canvas.drawRRect(frame, softFill);
+        canvas.drawRRect(frame, stroke);
+        for (var r = 0; r < 2; r++) {
+          for (var c = 0; c < 2; c++) {
+            final tile = RRect.fromRectAndRadius(
+              Rect.fromLTWH(
+                s * (0.29 + c * 0.24),
+                s * (0.29 + r * 0.24),
+                s * 0.15,
+                s * 0.15,
+              ),
+              Radius.circular(s * 0.045),
+            );
+            canvas.drawRRect(tile, r == 0 && c == 0 ? fill : stroke);
+          }
+        }
 
       case _SettingsSection.desktop:
         // Layered floating desktop window cards
@@ -2019,9 +2164,7 @@ class _AmbientGlassBackdrop extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return CustomPaint(
-      painter: _AmbientBackdropPainter(isDark: isDark),
-    );
+    return CustomPaint(painter: _AmbientBackdropPainter(isDark: isDark));
   }
 }
 
@@ -2050,9 +2193,8 @@ class _AmbientBackdropPainter extends CustomPainter {
       final r = size.longestSide * radiusFrac;
       final orbRect = Rect.fromCircle(center: c, radius: r);
       final paint = Paint()
-        ..shader = RadialGradient(
-          colors: [color, color.withValues(alpha: 0.0)],
-        ).createShader(orbRect);
+        ..shader = RadialGradient(colors: [color, color.withValues(alpha: 0.0)])
+            .createShader(orbRect);
       canvas.drawCircle(c, r, paint);
     }
 
@@ -2094,10 +2236,7 @@ class _SectionTitle extends StatelessWidget {
 }
 
 class _GlassSurfaceCard extends StatelessWidget {
-  const _GlassSurfaceCard({
-    required this.isDark,
-    required this.children,
-  });
+  const _GlassSurfaceCard({required this.isDark, required this.children});
 
   final bool isDark;
   final List<Widget> children;
@@ -2124,10 +2263,7 @@ class _GlassSurfaceCard extends StatelessWidget {
           ),
         ],
       ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: children,
-      ),
+      child: Column(mainAxisSize: MainAxisSize.min, children: children),
     );
   }
 }
@@ -2291,8 +2427,10 @@ class _SliderRow extends StatelessWidget {
                 ),
                 const SizedBox(width: 12),
                 Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 4,
+                  ),
                   decoration: BoxDecoration(
                     color: isDark
                         ? Colors.white.withValues(alpha: 0.08)
@@ -2333,6 +2471,216 @@ class _SliderRow extends StatelessWidget {
   }
 }
 
+class _SpecRow extends StatelessWidget {
+  const _SpecRow({
+    required this.title,
+    required this.value,
+    required this.isDark,
+    required this.fg,
+    required this.subFg,
+  });
+
+  final String title;
+  final String value;
+  final bool isDark;
+  final Color fg;
+  final Color subFg;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 11),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              title,
+              style: TextStyle(
+                color: fg,
+                fontSize: 14,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+          const SizedBox(width: 14),
+          Text(
+            value,
+            textAlign: TextAlign.right,
+            style: TextStyle(
+              color: subFg,
+              fontSize: 12.5,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Size preset card styled after [_PresetGlassCard] (same 18px rounded glass
+/// card, blue selected border, check badge and typography) with a compact
+/// proportional grid preview instead of a colour swatch.
+class _StartMenuSizeCard extends StatefulWidget {
+  const _StartMenuSizeCard({
+    required this.spec,
+    required this.selected,
+    required this.isDark,
+    required this.fg,
+    required this.subFg,
+    required this.onTap,
+  });
+
+  final StartMenuLayoutSpec spec;
+  final bool selected;
+  final bool isDark;
+  final Color fg;
+  final Color subFg;
+  final VoidCallback onTap;
+
+  @override
+  State<_StartMenuSizeCard> createState() => _StartMenuSizeCardState();
+}
+
+class _StartMenuSizeCardState extends State<_StartMenuSizeCard> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    const accent = Color(0xFF0A84FF);
+    final selected = widget.selected;
+    final borderColor = selected
+        ? accent
+        : (widget.isDark
+              ? Colors.white.withValues(alpha: _hovered ? 0.24 : 0.12)
+              : Colors.white.withValues(alpha: _hovered ? 0.96 : 0.80));
+    final fillColor = widget.isDark
+        ? const Color(0xFF141B2B).withValues(alpha: _hovered ? 0.74 : 0.60)
+        : Colors.white.withValues(alpha: _hovered ? 0.84 : 0.68);
+    final dotSize = (2.2 + (widget.spec.scale - 1.0) * 2.6).clamp(2.2, 3.8);
+
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          curve: PrismMotion.emphasizedDecelerate,
+          height: 102,
+          padding: const EdgeInsets.all(13),
+          decoration: BoxDecoration(
+            color: fillColor,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: borderColor, width: selected ? 1.8 : 1.0),
+            boxShadow: [
+              BoxShadow(
+                color: selected
+                    ? accent.withValues(alpha: 0.18)
+                    : Colors.black.withValues(
+                        alpha: widget.isDark ? 0.20 : 0.04,
+                      ),
+                blurRadius: 16,
+                offset: const Offset(0, 6),
+              ),
+            ],
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: 42,
+                    height: 24,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 4,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: widget.isDark
+                          ? Colors.white.withValues(
+                              alpha: selected ? 0.10 : 0.06,
+                            )
+                          : Colors.white.withValues(
+                              alpha: selected ? 0.72 : 0.50,
+                            ),
+                      borderRadius: BorderRadius.circular(7),
+                      border: Border.all(
+                        color: selected
+                            ? accent.withValues(alpha: 0.55)
+                            : widget.subFg.withValues(alpha: 0.28),
+                        width: 0.9,
+                      ),
+                    ),
+                    child: Column(
+                      children: [
+                        for (var r = 0; r < 2; r++)
+                          Expanded(
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                              children: [
+                                for (var c = 0; c < widget.spec.columns; c++)
+                                  Container(
+                                    width: dotSize,
+                                    height: dotSize,
+                                    decoration: BoxDecoration(
+                                      color: selected
+                                          ? accent
+                                          : widget.subFg.withValues(
+                                              alpha: 0.62,
+                                            ),
+                                      borderRadius: BorderRadius.circular(1),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  const Spacer(),
+                  if (selected)
+                    const Icon(
+                      Icons.check_circle_rounded,
+                      size: 16,
+                      color: accent,
+                    ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Text(
+                widget.spec.label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: widget.fg,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Expanded(
+                child: Text(
+                  '${widget.spec.width.round()} × ${widget.spec.height.round()} · ${widget.spec.columns} 列',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: widget.subFg,
+                    fontSize: 12,
+                    height: 1.32,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _PresetGlassCard extends StatefulWidget {
   const _PresetGlassCard({
     required this.preset,
@@ -2362,7 +2710,10 @@ class _PresetGlassCardState extends State<_PresetGlassCard> {
       GlassTuningPreset.crystal => const [Color(0xFF7DD3FC), Color(0xFFE0F2FE)],
       GlassTuningPreset.ios27 => const [Color(0xFF60A5FA), Color(0xFFDDD6FE)],
       GlassTuningPreset.frosted => const [Color(0xFFE2E8F0), Color(0xFFF8FAFC)],
-      GlassTuningPreset.obsidian => const [Color(0xFF1E293B), Color(0xFF312E81)],
+      GlassTuningPreset.obsidian => const [
+        Color(0xFF1E293B),
+        Color(0xFF312E81),
+      ],
     };
   }
 
@@ -2371,8 +2722,8 @@ class _PresetGlassCardState extends State<_PresetGlassCard> {
     final borderColor = widget.selected
         ? const Color(0xFF0A84FF)
         : (widget.isDark
-            ? Colors.white.withValues(alpha: _hovered ? 0.24 : 0.12)
-            : Colors.white.withValues(alpha: _hovered ? 0.96 : 0.80));
+              ? Colors.white.withValues(alpha: _hovered ? 0.24 : 0.12)
+              : Colors.white.withValues(alpha: _hovered ? 0.96 : 0.80));
     final fillColor = widget.isDark
         ? const Color(0xFF141B2B).withValues(alpha: _hovered ? 0.74 : 0.60)
         : Colors.white.withValues(alpha: _hovered ? 0.84 : 0.68);
@@ -2385,7 +2736,7 @@ class _PresetGlassCardState extends State<_PresetGlassCard> {
         onTap: widget.onTap,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 160),
-          curve: Curves.easeOutCubic,
+          curve: PrismMotion.emphasizedDecelerate,
           height: 102,
           padding: const EdgeInsets.all(13),
           decoration: BoxDecoration(
@@ -2399,8 +2750,9 @@ class _PresetGlassCardState extends State<_PresetGlassCard> {
               BoxShadow(
                 color: widget.selected
                     ? const Color(0xFF0A84FF).withValues(alpha: 0.18)
-                    : Colors.black
-                        .withValues(alpha: widget.isDark ? 0.20 : 0.04),
+                    : Colors.black.withValues(
+                        alpha: widget.isDark ? 0.20 : 0.04,
+                      ),
                 blurRadius: 16,
                 offset: const Offset(0, 6),
               ),
@@ -2500,15 +2852,15 @@ class _GlassActionButton extends StatelessWidget {
           color: destructive
               ? const Color(0xFFFF453A).withValues(alpha: isDark ? 0.16 : 0.10)
               : (isDark
-                  ? Colors.white.withValues(alpha: 0.08)
-                  : Colors.white.withValues(alpha: 0.62)),
+                    ? Colors.white.withValues(alpha: 0.08)
+                    : Colors.white.withValues(alpha: 0.62)),
           borderRadius: BorderRadius.circular(16),
           border: Border.all(
             color: destructive
                 ? const Color(0xFFFF453A).withValues(alpha: 0.34)
                 : (isDark
-                    ? Colors.white.withValues(alpha: 0.12)
-                    : Colors.white.withValues(alpha: 0.86)),
+                      ? Colors.white.withValues(alpha: 0.12)
+                      : Colors.white.withValues(alpha: 0.86)),
             width: 0.9,
           ),
         ),
@@ -2563,17 +2915,18 @@ class _WindowControlButtonState extends State<_WindowControlButton> {
   Widget build(BuildContext context) {
     final bg = _hovered
         ? (widget.isClose
-            ? const Color(0xFFFF453A)
-            : (widget.isDark
-                ? Colors.white.withValues(alpha: 0.14)
-                : const Color(0xFF0F172A).withValues(alpha: 0.08)))
+              ? const Color(0xFFFF453A)
+              : (widget.isDark
+                    ? Colors.white.withValues(alpha: 0.14)
+                    : const Color(0xFF0F172A).withValues(alpha: 0.08)))
         : (widget.isDark
-            ? Colors.white.withValues(alpha: 0.06)
-            : Colors.white.withValues(alpha: 0.45));
+              ? Colors.white.withValues(alpha: 0.06)
+              : Colors.white.withValues(alpha: 0.45));
     final fg = _hovered && widget.isClose
         ? Colors.white
-        : (widget.isDark ? Colors.white : const Color(0xFF1F2329))
-            .withValues(alpha: 0.85);
+        : (widget.isDark ? Colors.white : const Color(0xFF1F2329)).withValues(
+            alpha: 0.85,
+          );
 
     return MouseRegion(
       cursor: SystemMouseCursors.click,
@@ -2715,7 +3068,8 @@ class _HotkeyCaptureRowState extends State<_HotkeyCaptureRow> {
 
     final key = event.logicalKey;
     final kb = HardwareKeyboard.instance;
-    final hasAnyMod = kb.isControlPressed ||
+    final hasAnyMod =
+        kb.isControlPressed ||
         kb.isAltPressed ||
         kb.isShiftPressed ||
         kb.isMetaPressed;
@@ -2765,36 +3119,33 @@ class _HotkeyCaptureRowState extends State<_HotkeyCaptureRow> {
     final labelText = _recording
         ? '请按下组合键…'
         : (hasCustom
-            ? widget.value
-            : (hasAuto ? '自动: ${widget.detectedFallback}' : '自动读取'));
+              ? widget.value
+              : (hasAuto ? '自动: ${widget.detectedFallback}' : '自动读取'));
 
     final borderColor = _recording
         ? const Color(0xFF0A84FF)
         : (widget.isDark
-            ? Colors.white.withValues(alpha: 0.14)
-            : const Color(0xFF0F172A).withValues(alpha: 0.12));
+              ? Colors.white.withValues(alpha: 0.14)
+              : const Color(0xFF0F172A).withValues(alpha: 0.12));
 
     final fillColor = _recording
         ? const Color(0xFF0A84FF).withValues(alpha: widget.isDark ? 0.18 : 0.10)
         : (widget.isDark
-            ? Colors.white.withValues(alpha: 0.08)
-            : Colors.white.withValues(alpha: 0.72));
+              ? Colors.white.withValues(alpha: 0.08)
+              : Colors.white.withValues(alpha: 0.72));
 
     final textColor = _recording
         ? const Color(0xFF0A84FF)
         : (hasCustom
-            ? widget.fg
-            : (hasAuto
-                ? widget.fg.withValues(alpha: 0.78)
-                : widget.subFg.withValues(alpha: 0.75)));
+              ? widget.fg
+              : (hasAuto
+                    ? widget.fg.withValues(alpha: 0.78)
+                    : widget.subFg.withValues(alpha: 0.75)));
 
     return Opacity(
       opacity: widget.enabled ? 1.0 : 0.45,
       child: Padding(
-        padding: const EdgeInsets.symmetric(
-          horizontal: 18,
-          vertical: 10,
-        ),
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
         child: Row(
           children: [
             Expanded(
@@ -2917,8 +3268,9 @@ class _ClashHotkeyStatusFooter extends StatelessWidget {
   Widget build(BuildContext context) {
     final Color dotColor;
     final String statusText;
-    final clientLabel =
-        status.clientName.isNotEmpty ? status.clientName : 'Clash / FlClash';
+    final clientLabel = status.clientName.isNotEmpty
+        ? status.clientName
+        : 'Clash / FlClash';
     if (!nativeBridgeEnabled) {
       dotColor = subFg.withValues(alpha: 0.55);
       statusText = '留空时自动读取 Clash Verge / FlClash 本地快捷键';
@@ -2946,8 +3298,9 @@ class _ClashHotkeyStatusFooter extends StatelessWidget {
 
     Widget miniButton(String label, VoidCallback? onTap) {
       return MouseRegion(
-        cursor:
-            onTap != null ? SystemMouseCursors.click : SystemMouseCursors.basic,
+        cursor: onTap != null
+            ? SystemMouseCursors.click
+            : SystemMouseCursors.basic,
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: onTap,

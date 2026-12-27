@@ -5,6 +5,7 @@ import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../models/taskbar_models.dart';
+import '../motion/prism_motion.dart';
 import 'app_tab_item.dart';
 import 'liquid_bubble_lens.dart';
 import 'liquid_popup_surface.dart';
@@ -39,11 +40,7 @@ enum EverythingSearchSort {
   }
 }
 
-enum _ResultIconAtlas {
-  taskbar,
-  startMenu,
-  search,
-}
+enum _ResultIconAtlas { taskbar, startMenu, search }
 
 class _UnifiedResultEntry {
   const _UnifiedResultEntry({
@@ -137,7 +134,7 @@ class LiquidEverythingSearch extends StatefulWidget {
   final void Function(String query, String filter, String sort) onQueryChanged;
   final void Function(String path, String queryToRecord) onOpenPath;
   final void Function(StartMenuAppItem app, String queryToRecord)?
-      onLaunchStartApp;
+  onLaunchStartApp;
   final ValueChanged<String> onRevealPath;
   final VoidCallback onLaunchEverything;
   final ValueChanged<String> onOpenInEverything;
@@ -254,8 +251,8 @@ class _LiquidEverythingSearchState extends State<LiquidEverythingSearch> {
       _resultsBubbleCtrl.setRestingTarget(null);
       return;
     }
-    final surfaceObj =
-        _resultsBubbleCtrl.surfaceKey.currentContext?.findRenderObject();
+    final surfaceObj = _resultsBubbleCtrl.surfaceKey.currentContext
+        ?.findRenderObject();
     if (surfaceObj is! RenderBox || !surfaceObj.hasSize) return;
     final safeIdx = _selectedIndex.clamp(0, results.length - 1);
     final scrollOffset = _scrollCtrl.hasClients ? _scrollCtrl.offset : 0.0;
@@ -267,8 +264,10 @@ class _LiquidEverythingSearchState extends State<LiquidEverythingSearch> {
       _resultsBubbleCtrl.setRestingTarget(null);
       return;
     }
-    final rowW =
-        (surfaceObj.size.width - padH * 2.0).clamp(0.0, double.infinity);
+    final rowW = (surfaceObj.size.width - padH * 2.0).clamp(
+      0.0,
+      double.infinity,
+    );
     _resultsBubbleCtrl.setRestingTarget(
       LiquidBubbleTarget(
         rect: Rect.fromLTWH(padH, top, rowW, rowH),
@@ -281,7 +280,8 @@ class _LiquidEverythingSearchState extends State<LiquidEverythingSearch> {
   }
 
   bool get _everythingOnline =>
-      widget.everythingStatus.running || widget.searchResponse.everythingRunning;
+      widget.everythingStatus.running ||
+      widget.searchResponse.everythingRunning;
 
   void _handleControllerChanged() {
     final val = _searchCtrl.value;
@@ -342,7 +342,9 @@ class _LiquidEverythingSearchState extends State<LiquidEverythingSearch> {
       _filter = next;
       _selectedIndex = 0;
     });
-    WidgetsBinding.instance.addPostFrameCallback((_) => _syncFilterRestingBubble());
+    WidgetsBinding.instance.addPostFrameCallback(
+      (_) => _syncFilterRestingBubble(),
+    );
     if (_query.trim().isNotEmpty) {
       _dispatchQuery(immediate: true);
     }
@@ -373,7 +375,9 @@ class _LiquidEverythingSearchState extends State<LiquidEverythingSearch> {
   }
 
   void _openEntry(_UnifiedResultEntry entry, String queryToRecord) {
-    if (entry.isApp && entry.startApp != null && widget.onLaunchStartApp != null) {
+    if (entry.isApp &&
+        entry.startApp != null &&
+        widget.onLaunchStartApp != null) {
       widget.onLaunchStartApp!(entry.startApp!, queryToRecord);
       return;
     }
@@ -472,7 +476,9 @@ class _LiquidEverythingSearchState extends State<LiquidEverythingSearch> {
         results.add(
           _UnifiedResultEntry(
             title: item.name,
-            subtitle: item.parentPath.isNotEmpty ? item.parentPath : item.fullPath,
+            subtitle: item.parentPath.isNotEmpty
+                ? item.parentPath
+                : item.fullPath,
             fullPath: item.fullPath,
             isApp: false,
             isFolder: item.isFolder,
@@ -496,10 +502,11 @@ class _LiquidEverythingSearchState extends State<LiquidEverythingSearch> {
       if (!w.isPinned || (w.exePath.isEmpty && w.aumid.isEmpty)) continue;
       final useAumidLaunch =
           w.aumid.contains('!') || (w.aumid.isNotEmpty && w.exePath.isEmpty);
-      final key = (useAumidLaunch
-              ? w.aumid
-              : (w.exePath.isNotEmpty ? w.exePath : w.aumid))
-          .toLowerCase();
+      final key =
+          (useAumidLaunch
+                  ? w.aumid
+                  : (w.exePath.isNotEmpty ? w.exePath : w.aumid))
+              .toLowerCase();
       if (!seen.add(key)) continue;
       quick.add(
         _UnifiedResultEntry(
@@ -527,10 +534,11 @@ class _LiquidEverythingSearchState extends State<LiquidEverythingSearch> {
     for (final app in widget.startMenuData.apps) {
       if (!app.hasLaunchTarget || app.isAuxiliary) continue;
       final path = app.effectiveLaunchPath;
-      final key = (app.targetPath.isNotEmpty
-              ? app.targetPath
-              : (path.isNotEmpty ? path : app.effectivePinId))
-          .toLowerCase();
+      final key =
+          (app.targetPath.isNotEmpty
+                  ? app.targetPath
+                  : (path.isNotEmpty ? path : app.effectivePinId))
+              .toLowerCase();
       if (!seen.add(key)) continue;
       quick.add(
         _UnifiedResultEntry(
@@ -561,18 +569,15 @@ class _LiquidEverythingSearchState extends State<LiquidEverythingSearch> {
       _scrollCtrl.animateTo(
         targetTop.clamp(0.0, _scrollCtrl.position.maxScrollExtent),
         duration: const Duration(milliseconds: 110),
-        curve: Curves.easeOutCubic,
+        curve: PrismMotion.decelerate,
       );
     } else if (targetBottom > viewportBottom) {
-      final next =
-          (targetBottom - _scrollCtrl.position.viewportDimension).clamp(
-        0.0,
-        _scrollCtrl.position.maxScrollExtent,
-      );
+      final next = (targetBottom - _scrollCtrl.position.viewportDimension)
+          .clamp(0.0, _scrollCtrl.position.maxScrollExtent);
       _scrollCtrl.animateTo(
         next,
         duration: const Duration(milliseconds: 110),
-        curve: Curves.easeOutCubic,
+        curve: PrismMotion.decelerate,
       );
     }
   }
@@ -614,7 +619,9 @@ class _LiquidEverythingSearchState extends State<LiquidEverythingSearch> {
       return KeyEventResult.handled;
     }
 
-    if (key == LogicalKeyboardKey.tab && !kb.isControlPressed && !kb.isAltPressed) {
+    if (key == LogicalKeyboardKey.tab &&
+        !kb.isControlPressed &&
+        !kb.isAltPressed) {
       final vals = EverythingSearchFilter.values;
       final dir = kb.isShiftPressed ? -1 : 1;
       final nextIdx = (_filter.index + dir + vals.length) % vals.length;
@@ -631,14 +638,18 @@ class _LiquidEverythingSearchState extends State<LiquidEverythingSearch> {
       final next = (_selectedIndex + 1) % results.length;
       setState(() => _selectedIndex = next);
       _ensureSelectedVisible(next);
-      WidgetsBinding.instance.addPostFrameCallback((_) => _syncResultRestingBubble());
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => _syncResultRestingBubble(),
+      );
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.arrowUp) {
       final next = (_selectedIndex - 1 + results.length) % results.length;
       setState(() => _selectedIndex = next);
       _ensureSelectedVisible(next);
-      WidgetsBinding.instance.addPostFrameCallback((_) => _syncResultRestingBubble());
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => _syncResultRestingBubble(),
+      );
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.enter ||
@@ -707,20 +718,20 @@ class _LiquidEverythingSearchState extends State<LiquidEverythingSearch> {
   Widget _buildIcon(_UnifiedResultEntry entry, double size) {
     final (int texId, int cols, int rows) = switch (entry.atlas) {
       _ResultIconAtlas.taskbar => (
-          widget.iconAtlasTextureId,
-          widget.iconAtlasCols,
-          widget.iconAtlasRows,
-        ),
+        widget.iconAtlasTextureId,
+        widget.iconAtlasCols,
+        widget.iconAtlasRows,
+      ),
       _ResultIconAtlas.startMenu => (
-          widget.startMenuAtlasTextureId,
-          widget.startMenuAtlasCols,
-          widget.startMenuAtlasRows,
-        ),
+        widget.startMenuAtlasTextureId,
+        widget.startMenuAtlasCols,
+        widget.startMenuAtlasRows,
+      ),
       _ResultIconAtlas.search => (
-          widget.searchAtlasTextureId,
-          widget.searchAtlasCols,
-          widget.searchAtlasRows,
-        ),
+        widget.searchAtlasTextureId,
+        widget.searchAtlasCols,
+        widget.searchAtlasRows,
+      ),
     };
 
     if (texId >= 0 &&
@@ -871,19 +882,12 @@ class _LiquidEverythingSearchState extends State<LiquidEverythingSearch> {
     }
 
     return TextSpan(
-      style: TextStyle(
-        color: fg,
-        fontSize: 13.2,
-        fontWeight: FontWeight.w500,
-      ),
+      style: TextStyle(color: fg, fontSize: 13.2, fontWeight: FontWeight.w500),
       children: [
         if (bestIdx > 0) TextSpan(text: text.substring(0, bestIdx)),
         TextSpan(
           text: text.substring(bestIdx, bestIdx + bestLen),
-          style: TextStyle(
-            color: accent,
-            fontWeight: FontWeight.w700,
-          ),
+          style: TextStyle(color: accent, fontWeight: FontWeight.w700),
         ),
         if (bestIdx + bestLen < text.length)
           TextSpan(text: text.substring(bestIdx + bestLen)),
@@ -1088,8 +1092,8 @@ class _LiquidEverythingSearchState extends State<LiquidEverythingSearch> {
               _searching
                   ? Icons.hourglass_top_rounded
                   : (_everythingOnline
-                      ? Icons.search_off_rounded
-                      : Icons.bolt_rounded),
+                        ? Icons.search_off_rounded
+                        : Icons.bolt_rounded),
               size: 30,
               color: subFg.withValues(alpha: 0.72),
             ),
@@ -1098,9 +1102,9 @@ class _LiquidEverythingSearchState extends State<LiquidEverythingSearch> {
               _searching
                   ? '正在检索全盘索引…'
                   : (!_everythingOnline &&
-                          _filter != EverythingSearchFilter.apps
-                      ? 'Everything 未在运行，无法搜索全盘文件'
-                      : '未找到与 "$_query" 匹配的结果'),
+                            _filter != EverythingSearchFilter.apps
+                        ? 'Everything 未在运行，无法搜索全盘文件'
+                        : '未找到与 "$_query" 匹配的结果'),
               style: TextStyle(
                 color: fg.withValues(alpha: 0.86),
                 fontSize: 13.2,
@@ -1132,7 +1136,9 @@ class _LiquidEverythingSearchState extends State<LiquidEverythingSearch> {
     }
 
     final safeSelected = _selectedIndex.clamp(0, results.length - 1);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _syncResultRestingBubble());
+    WidgetsBinding.instance.addPostFrameCallback(
+      (_) => _syncResultRestingBubble(),
+    );
 
     return ClipRect(
       child: LiquidBubbleSurface(
@@ -1173,8 +1179,9 @@ class _LiquidEverythingSearchState extends State<LiquidEverythingSearch> {
                   setState(() => _selectedIndex = index);
                   _openEntry(item, _query.trim());
                 },
-                onSecondaryTap:
-                    item.hasFilesystemPath ? () => _revealEntry(item) : null,
+                onSecondaryTap: item.hasFilesystemPath
+                    ? () => _revealEntry(item)
+                    : null,
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 10),
                   child: Row(
@@ -1207,12 +1214,13 @@ class _LiquidEverythingSearchState extends State<LiquidEverythingSearch> {
                                       vertical: 1.5,
                                     ),
                                     decoration: BoxDecoration(
-                                      color: (item.isApp
-                                              ? accent
-                                              : const Color(0xFFF59E0B))
-                                          .withValues(
-                                        alpha: isDark ? 0.22 : 0.14,
-                                      ),
+                                      color:
+                                          (item.isApp
+                                                  ? accent
+                                                  : const Color(0xFFF59E0B))
+                                              .withValues(
+                                                alpha: isDark ? 0.22 : 0.14,
+                                              ),
                                       borderRadius: BorderRadius.circular(5),
                                     ),
                                     child: Text(
@@ -1327,7 +1335,7 @@ class _LiquidEverythingSearchState extends State<LiquidEverythingSearch> {
         widget.targetRadius ?? LiquidEverythingSearch.panelRadius;
     final needsScale =
         (resolvedWidth - LiquidEverythingSearch.panelWidth).abs() > 0.5 ||
-            (resolvedHeight - LiquidEverythingSearch.panelHeight).abs() > 0.5;
+        (resolvedHeight - LiquidEverythingSearch.panelHeight).abs() > 0.5;
 
     final trimmed = _query.trim();
     final results = _buildUnifiedResults();
@@ -1406,8 +1414,10 @@ class _LiquidEverythingSearchState extends State<LiquidEverythingSearch> {
                           onSubmitted: (_) {
                             if (_searchCtrl.value.isComposingRangeValid) return;
                             if (results.isNotEmpty) {
-                              final idx =
-                                  _selectedIndex.clamp(0, results.length - 1);
+                              final idx = _selectedIndex.clamp(
+                                0,
+                                results.length - 1,
+                              );
                               _openEntry(results[idx], trimmed);
                             }
                           },
@@ -1488,7 +1498,8 @@ class _LiquidEverythingSearchState extends State<LiquidEverythingSearch> {
                           clampToSurface: false,
                           child: Row(
                             children: [
-                              for (final f in EverythingSearchFilter.values) ...[
+                              for (final f
+                                  in EverythingSearchFilter.values) ...[
                                 _FilterChipPill(
                                   key: _filterKeys[f],
                                   id: f.id,
@@ -1630,8 +1641,8 @@ class _FilterChipPill extends StatelessWidget {
     final bg = selected
         ? Colors.transparent
         : (isDark
-            ? Colors.white.withValues(alpha: 0.07)
-            : Colors.white.withValues(alpha: 0.36));
+              ? Colors.white.withValues(alpha: 0.07)
+              : Colors.white.withValues(alpha: 0.36));
 
     return LiquidBubbleItem(
       id: id,
@@ -1831,11 +1842,11 @@ class _RowActionIconButtonState extends State<_RowActionIconButton> {
           decoration: BoxDecoration(
             color: _hovered
                 ? (widget.isDark
-                    ? Colors.white.withValues(alpha: 0.16)
-                    : Colors.white.withValues(alpha: 0.72))
+                      ? Colors.white.withValues(alpha: 0.16)
+                      : Colors.white.withValues(alpha: 0.72))
                 : (widget.isDark
-                    ? Colors.white.withValues(alpha: 0.08)
-                    : Colors.white.withValues(alpha: 0.36)),
+                      ? Colors.white.withValues(alpha: 0.08)
+                      : Colors.white.withValues(alpha: 0.36)),
             borderRadius: BorderRadius.circular(8),
           ),
           child: Icon(

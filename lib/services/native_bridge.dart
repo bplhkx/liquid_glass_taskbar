@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/services.dart';
 
@@ -300,6 +301,7 @@ class NativeBridge {
     String aumid = '',
     String shortcutPath = '',
     bool keepOverlayOpen = false,
+    String target = 'taskbar',
   }) async {
     try {
       final res = await _channel.invokeMethod<bool>('pinApp', {
@@ -309,6 +311,7 @@ class NativeBridge {
         'aumid': aumid,
         'shortcutPath': shortcutPath,
         'keepOverlayOpen': keepOverlayOpen,
+        'target': target,
       });
       return res ?? false;
     } catch (_) {}
@@ -319,16 +322,85 @@ class NativeBridge {
     int hwnd = 0,
     String exePath = '',
     String aumid = '',
+    String target = 'taskbar',
   }) async {
     try {
       final res = await _channel.invokeMethod<bool>('unpinApp', {
         'hwnd': hwnd,
         'exePath': exePath,
         if (aumid.isNotEmpty) 'aumid': aumid,
+        'target': target,
       });
       return res ?? false;
     } catch (_) {}
     return false;
+  }
+
+  Future<bool> setStartPinnedLayout(List<StartPinnedEntry> layout) async {
+    try {
+      final jsonStr = jsonEncode([for (final e in layout) e.toJson()]);
+      final res = await _channel.invokeMethod<bool>('setStartPinnedLayout', {
+        'json': jsonStr,
+      });
+      return res ?? false;
+    } catch (_) {}
+    return false;
+  }
+
+  Future<ClashPanelState> getClashPanelState() async {
+    try {
+      final res = await _channel
+          .invokeMethod<Map<Object?, Object?>>('getClashPanelState');
+      if (res != null) {
+        return ClashPanelState.fromMap(res);
+      }
+    } catch (_) {}
+    return const ClashPanelState();
+  }
+
+  Future<bool> setClashNode(String group, String node) async {
+    try {
+      final res = await _channel.invokeMethod<bool>('setClashNode', {
+        'group': group,
+        'node': node,
+      });
+      return res ?? false;
+    } catch (_) {}
+    return false;
+  }
+
+  /// Reads the manual Clash external-controller override saved from the proxy
+  /// panel (address + secret) and the currently effective endpoint.
+  Future<ClashControllerConfig> getClashControllerConfig() async {
+    try {
+      final res = await _channel
+          .invokeMethod<Map<Object?, Object?>>('getClashControllerConfig');
+      if (res != null) {
+        return ClashControllerConfig.fromMap(res);
+      }
+    } catch (_) {}
+    return const ClashControllerConfig();
+  }
+
+  /// Saves (or clears, when [clear] is true) the manual controller address and
+  /// secret, then probes `GET /version` so the caller can report the result.
+  Future<ClashControllerResult> setClashControllerConfig({
+    String controller = '',
+    String secret = '',
+    bool clear = false,
+  }) async {
+    try {
+      final res = await _channel
+          .invokeMethod<Map<Object?, Object?>>('setClashControllerConfig', {
+        'controller': controller,
+        'secret': secret,
+        'clear': clear,
+      });
+      if (res != null) {
+        return ClashControllerResult.fromMap(res);
+      }
+    } catch (_) {}
+    return const ClashControllerResult(message: 'bridge_unavailable');
   }
 
   Future<void> launchAppPath(String exePath) async {
@@ -463,6 +535,24 @@ class NativeBridge {
   Future<void> clearOverlayPanel() async {
     try {
       await _channel.invokeMethod<void>('clearOverlayPanel');
+    } catch (_) {}
+  }
+
+  /// Grants or releases keyboard focus for the currently open overlay so text
+  /// inputs inside non-activating panels (e.g. the Control Center's Clash
+  /// controller settings page) can receive typing.
+  Future<void> setOverlayFocus(bool allow) async {
+    try {
+      await _channel.invokeMethod<void>('setOverlayFocus', {'allow': allow});
+    } catch (_) {}
+  }
+
+  /// Native Windows "Show desktop" toggle: first call minimizes all app
+  /// windows, the next call restores them (delegates to Explorer's own
+  /// IShellDispatch::ToggleDesktop with an in-process fallback).
+  Future<void> toggleShowDesktop() async {
+    try {
+      await _channel.invokeMethod<void>('toggleShowDesktop');
     } catch (_) {}
   }
 

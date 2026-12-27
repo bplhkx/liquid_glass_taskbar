@@ -12,6 +12,7 @@
 #include "flutter_window.h"
 #include "installer_backend.h"
 #include "process_elevation.h"
+#include "shell_panels.h"
 #include "taskbar_shell.h"
 #include "utils.h"
 
@@ -103,6 +104,55 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance,
   ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
   std::vector<std::string> command_line_arguments = GetCommandLineArguments();
+  // Hidden diagnostic: `--clash-probe-mode=rule|global|direct` exercises the
+  // exact native controller mode-switch path without starting the taskbar UI.
+  const auto write_probe_file = [](const wchar_t* name,
+                                   const std::string& text) {
+    wchar_t local_app[MAX_PATH] = {};
+    const DWORD len = GetEnvironmentVariableW(L"LOCALAPPDATA", local_app,
+                                              ARRAYSIZE(local_app));
+    if (len <= 0 || len >= ARRAYSIZE(local_app)) return;
+    const std::wstring out_path =
+        std::wstring(local_app) + L"\\LiquidGlassTaskbar\\" + name;
+    HANDLE f = CreateFileW(out_path.c_str(), GENERIC_WRITE, FILE_SHARE_READ,
+                           nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL,
+                           nullptr);
+    if (f == INVALID_HANDLE_VALUE) return;
+    DWORD written = 0;
+    WriteFile(f, text.data(), static_cast<DWORD>(text.size()), &written,
+              nullptr);
+    CloseHandle(f);
+  };
+  bool probe_panel = false;
+  for (const std::string& arg : command_line_arguments) {
+    if (arg == "--clash-probe-panel") {
+      probe_panel = true;
+      continue;
+    }
+    const std::string prefix = "--clash-probe-mode=";
+    if (arg.rfind(prefix, 0) != 0) continue;
+    const std::string probe_mode = arg.substr(prefix.size());
+    shell_panels::ClashHotkeyConfig cfg;
+    cfg.enabled = true;
+    const bool ok = shell_panels::SetClashProxyMode(cfg, probe_mode);
+    write_probe_file(L"clash_probe.txt",
+                     std::string(ok ? "ok " : "failed ") + probe_mode + "\n");
+    ::CoUninitialize();
+    return ok ? 0 : 3;
+  }
+  if (probe_panel) {
+    shell_panels::ClashHotkeyConfig cfg;
+    cfg.enabled = true;
+    const shell_panels::ClashPanelSnapshot snap =
+        shell_panels::QueryClashPanelSnapshot(cfg);
+    std::string out = "mode=" + snap.mode + "\n";
+    for (const shell_panels::ClashProxyGroupInfo& g : snap.groups) {
+      out += g.name + " [" + std::to_string(g.nodes.size()) + "]\n";
+    }
+    write_probe_file(L"clash_probe_panel.txt", out);
+    ::CoUninitialize();
+    return 0;
+  }
   const bool is_settings_mode =
       std::find(command_line_arguments.begin(), command_line_arguments.end(),
                 "--settings") != command_line_arguments.end();

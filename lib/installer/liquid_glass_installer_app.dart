@@ -7,15 +7,11 @@ import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../models/taskbar_models.dart';
+import '../motion/prism_motion.dart';
 import '../widgets/liquid_taskbar_tab_strip.dart';
 import '../widgets/system_tray_area.dart';
 
-enum _InstallerStage {
-  ready,
-  running,
-  done,
-  error,
-}
+enum _InstallerStage { ready, running, done, error }
 
 /// Native-bridged Liquid Glass Windows x64 Installer & Uninstaller UI.
 ///
@@ -43,8 +39,9 @@ class LiquidGlassInstallerApp extends StatefulWidget {
 
 class _LiquidGlassInstallerAppState extends State<LiquidGlassInstallerApp>
     with TickerProviderStateMixin {
-  static const MethodChannel _channel =
-      MethodChannel('liquid_glass_taskbar/installer');
+  static const MethodChannel _channel = MethodChannel(
+    'liquid_glass_taskbar/installer',
+  );
 
   late final AnimationController _ambientCtrl = AnimationController(
     vsync: this,
@@ -82,55 +79,55 @@ class _LiquidGlassInstallerAppState extends State<LiquidGlassInstallerApp>
   bool _mascotHovered = false;
 
   List<AppWindowItem> get _demoWindows => [
-        AppWindowItem(
-          hwnd: 2001,
-          title: '文件资源管理器',
-          appName: '文件资源管理器',
-          exePath: r'C:\Windows\explorer.exe',
-          iconSlot: -1,
-          iconPng: Uint8List(0),
-          isActive: _activeDemoHwnd == 2001,
-          isMinimized: false,
-          isRunning: true,
-          isPinned: true,
-        ),
-        AppWindowItem(
-          hwnd: 2002,
-          title: 'Microsoft Edge',
-          appName: 'Edge',
-          exePath: r'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe',
-          iconSlot: -1,
-          iconPng: Uint8List(0),
-          isActive: _activeDemoHwnd == 2002,
-          isMinimized: false,
-          isRunning: true,
-          isPinned: true,
-        ),
-        AppWindowItem(
-          hwnd: 2003,
-          title: 'Visual Studio Code',
-          appName: 'VS Code',
-          exePath: r'C:\Program Files\Microsoft VS Code\Code.exe',
-          iconSlot: -1,
-          iconPng: Uint8List(0),
-          isActive: _activeDemoHwnd == 2003,
-          isMinimized: false,
-          isRunning: true,
-          isPinned: true,
-        ),
-        AppWindowItem(
-          hwnd: 2004,
-          title: 'Windows 终端',
-          appName: '终端',
-          exePath: r'C:\Windows\System32\wt.exe',
-          iconSlot: -1,
-          iconPng: Uint8List(0),
-          isActive: _activeDemoHwnd == 2004,
-          isMinimized: false,
-          isRunning: true,
-          isPinned: true,
-        ),
-      ];
+    AppWindowItem(
+      hwnd: 2001,
+      title: '文件资源管理器',
+      appName: '文件资源管理器',
+      exePath: r'C:\Windows\explorer.exe',
+      iconSlot: -1,
+      iconPng: Uint8List(0),
+      isActive: _activeDemoHwnd == 2001,
+      isMinimized: false,
+      isRunning: true,
+      isPinned: true,
+    ),
+    AppWindowItem(
+      hwnd: 2002,
+      title: 'Microsoft Edge',
+      appName: 'Edge',
+      exePath: r'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe',
+      iconSlot: -1,
+      iconPng: Uint8List(0),
+      isActive: _activeDemoHwnd == 2002,
+      isMinimized: false,
+      isRunning: true,
+      isPinned: true,
+    ),
+    AppWindowItem(
+      hwnd: 2003,
+      title: 'Visual Studio Code',
+      appName: 'VS Code',
+      exePath: r'C:\Program Files\Microsoft VS Code\Code.exe',
+      iconSlot: -1,
+      iconPng: Uint8List(0),
+      isActive: _activeDemoHwnd == 2003,
+      isMinimized: false,
+      isRunning: true,
+      isPinned: true,
+    ),
+    AppWindowItem(
+      hwnd: 2004,
+      title: 'Windows 终端',
+      appName: '终端',
+      exePath: r'C:\Windows\System32\wt.exe',
+      iconSlot: -1,
+      iconPng: Uint8List(0),
+      isActive: _activeDemoHwnd == 2004,
+      isMinimized: false,
+      isRunning: true,
+      isPinned: true,
+    ),
+  ];
 
   @override
   void initState() {
@@ -167,8 +164,8 @@ class _LiquidGlassInstallerAppState extends State<LiquidGlassInstallerApp>
       final map = call.arguments as Map<dynamic, dynamic>;
       if (!mounted) return;
       setState(() {
-        _progress = (map['progress'] as num?)?.toDouble().clamp(0.0, 1.0) ??
-            _progress;
+        _progress =
+            (map['progress'] as num?)?.toDouble().clamp(0.0, 1.0) ?? _progress;
         _progressStage = (map['stage'] as String?) ?? _progressStage;
         _progressDetail = (map['detail'] as String?) ?? _progressDetail;
       });
@@ -195,10 +192,9 @@ class _LiquidGlassInstallerAppState extends State<LiquidGlassInstallerApp>
   Future<void> _browseInstallDir() async {
     if (!widget.enableNativeBridge || _stage == _InstallerStage.running) return;
     try {
-      final chosen = await _channel.invokeMethod<String>(
-        'browseInstallDir',
-        {'initialDir': _installDir},
-      );
+      final chosen = await _channel.invokeMethod<String>('browseInstallDir', {
+        'initialDir': _installDir,
+      });
       if (mounted && chosen != null && chosen.trim().isNotEmpty) {
         setState(() => _installDir = chosen.trim());
       }
@@ -342,10 +338,9 @@ class _LiquidGlassInstallerAppState extends State<LiquidGlassInstallerApp>
     setState(() => _isDarkGlass = !_isDarkGlass);
     if (widget.enableNativeBridge) {
       unawaited(
-        _channel.invokeMethod<void>(
-          'setWindowDarkMode',
-          {'isDark': _isDarkGlass},
-        ),
+        _channel.invokeMethod<void>('setWindowDarkMode', {
+          'isDark': _isDarkGlass,
+        }),
       );
     }
   }
@@ -520,9 +515,7 @@ class _LiquidGlassInstallerAppState extends State<LiquidGlassInstallerApp>
                 ),
               ),
               child: Text(
-                widget.isUninstallMode
-                    ? '安全卸载向导'
-                    : 'Windows x64 · v$_version',
+                widget.isUninstallMode ? '安全卸载向导' : 'Windows x64 · v$_version',
                 style: TextStyle(
                   color: subFg,
                   fontSize: 10.5,
@@ -540,9 +533,7 @@ class _LiquidGlassInstallerAppState extends State<LiquidGlassInstallerApp>
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Icon(
-                    isDark
-                        ? Icons.light_mode_rounded
-                        : Icons.dark_mode_rounded,
+                    isDark ? Icons.light_mode_rounded : Icons.dark_mode_rounded,
                     size: 14,
                     color: fg,
                   ),
@@ -639,29 +630,29 @@ class _LiquidGlassInstallerAppState extends State<LiquidGlassInstallerApp>
             padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
             child: switch (_stage) {
               _InstallerStage.ready => _buildReadyControls(
-                  isDark: isDark,
-                  fg: fg,
-                  subFg: subFg,
-                  accent: accent,
-                ),
+                isDark: isDark,
+                fg: fg,
+                subFg: subFg,
+                accent: accent,
+              ),
               _InstallerStage.running => _buildProgressControls(
-                  isDark: isDark,
-                  fg: fg,
-                  subFg: subFg,
-                  accent: accent,
-                ),
+                isDark: isDark,
+                fg: fg,
+                subFg: subFg,
+                accent: accent,
+              ),
               _InstallerStage.done => _buildDoneControls(
-                  isDark: isDark,
-                  fg: fg,
-                  subFg: subFg,
-                  accent: accent,
-                ),
+                isDark: isDark,
+                fg: fg,
+                subFg: subFg,
+                accent: accent,
+              ),
               _InstallerStage.error => _buildErrorControls(
-                  isDark: isDark,
-                  fg: fg,
-                  subFg: subFg,
-                  accent: accent,
-                ),
+                isDark: isDark,
+                fg: fg,
+                subFg: subFg,
+                accent: accent,
+              ),
             },
           ),
         ),
@@ -786,8 +777,9 @@ class _LiquidGlassInstallerAppState extends State<LiquidGlassInstallerApp>
                       vertical: 3.5,
                     ),
                     decoration: BoxDecoration(
-                      color: Colors.black
-                          .withValues(alpha: isDark ? 0.34 : 0.14),
+                      color: Colors.black.withValues(
+                        alpha: isDark ? 0.34 : 0.14,
+                      ),
                       borderRadius: BorderRadius.circular(999),
                       border: Border.all(
                         color: Colors.white.withValues(alpha: 0.28),
@@ -853,8 +845,9 @@ class _LiquidGlassInstallerAppState extends State<LiquidGlassInstallerApp>
                       shape: RoundedSuperellipseBorder(
                         borderRadius: BorderRadius.circular(21),
                         side: BorderSide(
-                          color: Colors.white
-                              .withValues(alpha: isDark ? 0.26 : 0.78),
+                          color: Colors.white.withValues(
+                            alpha: isDark ? 0.26 : 0.78,
+                          ),
                           width: 1.0,
                         ),
                       ),
@@ -985,8 +978,9 @@ class _LiquidGlassInstallerAppState extends State<LiquidGlassInstallerApp>
                 padding: const EdgeInsets.symmetric(horizontal: 12),
                 alignment: Alignment.centerLeft,
                 decoration: BoxDecoration(
-                  color: (isDark ? Colors.black : Colors.white)
-                      .withValues(alpha: isDark ? 0.26 : 0.62),
+                  color: (isDark ? Colors.black : Colors.white).withValues(
+                    alpha: isDark ? 0.26 : 0.62,
+                  ),
                   borderRadius: BorderRadius.circular(11),
                   border: Border.all(
                     color: Colors.white.withValues(alpha: isDark ? 0.15 : 0.72),
@@ -1087,10 +1081,7 @@ class _LiquidGlassInstallerAppState extends State<LiquidGlassInstallerApp>
             SizedBox(
               width: 16,
               height: 16,
-              child: CircularProgressIndicator(
-                strokeWidth: 2.2,
-                color: accent,
-              ),
+              child: CircularProgressIndicator(strokeWidth: 2.2, color: accent),
             ),
             const SizedBox(width: 10),
             Expanded(
@@ -1119,13 +1110,14 @@ class _LiquidGlassInstallerAppState extends State<LiquidGlassInstallerApp>
           borderRadius: BorderRadius.circular(999),
           child: Container(
             height: 10,
-            color: (isDark ? Colors.white : const Color(0xFF0F172A))
-                .withValues(alpha: isDark ? 0.14 : 0.10),
+            color: (isDark ? Colors.white : const Color(0xFF0F172A)).withValues(
+              alpha: isDark ? 0.14 : 0.10,
+            ),
             child: Align(
               alignment: Alignment.centerLeft,
               child: AnimatedFractionallySizedBox(
                 duration: const Duration(milliseconds: 180),
-                curve: Curves.easeOutCubic,
+                curve: PrismMotion.decelerate,
                 widthFactor: _progress.clamp(0.03, 1.0),
                 child: Container(
                   decoration: BoxDecoration(
@@ -1212,8 +1204,9 @@ class _LiquidGlassInstallerAppState extends State<LiquidGlassInstallerApp>
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
           decoration: BoxDecoration(
-            color: (isDark ? Colors.white : const Color(0xFF0F172A))
-                .withValues(alpha: isDark ? 0.06 : 0.05),
+            color: (isDark ? Colors.white : const Color(0xFF0F172A)).withValues(
+              alpha: isDark ? 0.06 : 0.05,
+            ),
             borderRadius: BorderRadius.circular(12),
           ),
           child: Text(
@@ -1421,8 +1414,10 @@ class _LiquidGlassInstallerAppState extends State<LiquidGlassInstallerApp>
             child: BackdropFilter(
               filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
               child: Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 4.5),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 4.5,
+                ),
                 decoration: BoxDecoration(
                   color: isDark
                       ? const Color(0xFF151C2F).withValues(alpha: 0.62)
@@ -1436,11 +1431,7 @@ class _LiquidGlassInstallerAppState extends State<LiquidGlassInstallerApp>
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Icon(
-                      Icons.auto_awesome_rounded,
-                      size: 11.5,
-                      color: accent,
-                    ),
+                    Icon(Icons.auto_awesome_rounded, size: 11.5, color: accent),
                     const SizedBox(width: 5),
                     Text(
                       'Made by Gemini AI',
@@ -1562,11 +1553,12 @@ class _GlassChromeButtonState extends State<_GlassChromeButton> {
   Widget build(BuildContext context) {
     final bg = _hovered
         ? (widget.destructive
-            ? const Color(0xFFFF453A).withValues(alpha: 0.80)
-            : (widget.isDark ? Colors.white : const Color(0xFF0F172A))
-                .withValues(alpha: widget.isDark ? 0.18 : 0.10))
-        : (widget.isDark ? Colors.white : Colors.white)
-            .withValues(alpha: widget.isDark ? 0.08 : 0.45);
+              ? const Color(0xFFFF453A).withValues(alpha: 0.80)
+              : (widget.isDark ? Colors.white : const Color(0xFF0F172A))
+                    .withValues(alpha: widget.isDark ? 0.18 : 0.10))
+        : (widget.isDark ? Colors.white : Colors.white).withValues(
+            alpha: widget.isDark ? 0.08 : 0.45,
+          );
 
     return Tooltip(
       message: widget.tooltip,
@@ -1585,8 +1577,9 @@ class _GlassChromeButtonState extends State<_GlassChromeButton> {
               color: bg,
               borderRadius: BorderRadius.circular(999),
               border: Border.all(
-                color: Colors.white
-                    .withValues(alpha: widget.isDark ? 0.16 : 0.65),
+                color: Colors.white.withValues(
+                  alpha: widget.isDark ? 0.16 : 0.65,
+                ),
                 width: 0.7,
               ),
             ),
@@ -1712,15 +1705,16 @@ class _SecondaryGlassButtonState extends State<_SecondaryGlassButton> {
           decoration: ShapeDecoration(
             color: (widget.isDark ? Colors.white : const Color(0xFF0F172A))
                 .withValues(
-              alpha: _hovered
-                  ? (widget.isDark ? 0.18 : 0.12)
-                  : (widget.isDark ? 0.10 : 0.06),
-            ),
+                  alpha: _hovered
+                      ? (widget.isDark ? 0.18 : 0.12)
+                      : (widget.isDark ? 0.10 : 0.06),
+                ),
             shape: RoundedSuperellipseBorder(
               borderRadius: BorderRadius.circular(11),
               side: BorderSide(
-                color: Colors.white
-                    .withValues(alpha: widget.isDark ? 0.18 : 0.65),
+                color: Colors.white.withValues(
+                  alpha: widget.isDark ? 0.18 : 0.65,
+                ),
                 width: 0.8,
               ),
             ),
@@ -1774,7 +1768,7 @@ class _GlassOptionCheck extends StatelessWidget {
                 color: value
                     ? accent
                     : (isDark ? Colors.white : const Color(0xFF0F172A))
-                        .withValues(alpha: 0.10),
+                          .withValues(alpha: 0.10),
                 borderRadius: BorderRadius.circular(5.5),
                 border: Border.all(
                   color: value
@@ -1810,10 +1804,7 @@ class _GlassOptionCheck extends StatelessWidget {
 }
 
 class _AuroraGlassBackdropPainter extends CustomPainter {
-  _AuroraGlassBackdropPainter({
-    required this.phase,
-    required this.isDark,
-  });
+  _AuroraGlassBackdropPainter({required this.phase, required this.isDark});
 
   final double phase;
   final bool isDark;
@@ -1833,9 +1824,8 @@ class _AuroraGlassBackdropPainter extends CustomPainter {
     void drawOrb(Offset center, double radius, Color color) {
       final orbRect = Rect.fromCircle(center: center, radius: radius);
       final paint = Paint()
-        ..shader = RadialGradient(
-          colors: [color, color.withValues(alpha: 0.0)],
-        ).createShader(orbRect);
+        ..shader = RadialGradient(colors: [color, color.withValues(alpha: 0.0)])
+            .createShader(orbRect);
       canvas.drawCircle(center, radius, paint);
     }
 

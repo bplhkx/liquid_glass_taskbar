@@ -37,7 +37,7 @@ class LiquidTaskbarContextMenu extends StatefulWidget {
   static const double defaultWidth = 158.0;
   static const double compactWidth = 148.0;
   static const double wideWidth = 170.0;
-  static const double menuRadius = 15.0;
+  static const double menuRadius = 24.0;
   static const double inset = 4.0;
   static const double rowHeight = 31.0;
 
@@ -54,14 +54,13 @@ class LiquidTaskbarContextMenu extends StatefulWidget {
   }) {
     final baseStyle =
         (Theme.of(context).textTheme.bodyMedium ?? const TextStyle()).copyWith(
-      fontSize: 13,
-      fontWeight: FontWeight.w600,
-      letterSpacing: 0,
-      height: 1.1,
-    );
+          fontSize: 13,
+          fontWeight: FontWeight.w600,
+          letterSpacing: 0,
+          height: 1.1,
+        );
     final textScaler = MediaQuery.textScalerOf(context);
-    final textDirection =
-        Directionality.maybeOf(context) ?? TextDirection.ltr;
+    final textDirection = Directionality.maybeOf(context) ?? TextDirection.ltr;
     double maxTextWidth = 0.0;
     final painter = TextPainter(
       maxLines: 1,
@@ -117,15 +116,21 @@ class _LiquidTaskbarContextMenuState extends State<LiquidTaskbarContextMenu> {
     final resolvedHeight = widget.targetHeight ?? baseHeight;
     final resolvedRadius =
         widget.targetRadius ?? LiquidTaskbarContextMenu.menuRadius;
-    final needsScale = (resolvedWidth - baseWidth).abs() > 0.5 ||
+    final needsScale =
+        (resolvedWidth - baseWidth).abs() > 0.5 ||
         (resolvedHeight - baseHeight).abs() > 0.5;
     final fg = widget.isDarkGlass
         ? Colors.white.withValues(alpha: 0.96)
         : const Color(0xFF0D1117);
-    final accent =
-        widget.isDarkGlass ? const Color(0xFF60A5FA) : const Color(0xFF0A84FF);
+    final accent = widget.isDarkGlass
+        ? const Color(0xFF60A5FA)
+        : const Color(0xFF0A84FF);
     const destructiveColor = Color(0xFFFF453A);
-    final layerSettings = widget.glassSettings ?? widget.tuning.toBarSettings();
+    // Use the taskbar's own Liquid Glass optics (same analytic refraction,
+    // chromatic dispersion, specular rim & dark tint as the taskbar capsule /
+    // Control Center) instead of a grey frosted-gradient card, so right-click
+    // menus look unmistakably like the taskbar.
+    final layerSettings = widget.tuning.toBarSettings();
 
     final interactiveBody = SizedBox(
       width: baseWidth,
@@ -157,8 +162,7 @@ class _LiquidTaskbarContextMenuState extends State<LiquidTaskbarContextMenu> {
                     child: _buildRow(
                       item: items[i],
                       fg: fg,
-                      accent:
-                          items[i].destructive ? destructiveColor : accent,
+                      accent: items[i].destructive ? destructiveColor : accent,
                       hovered: _hoveredIndex == i,
                     ),
                   ),
@@ -181,9 +185,7 @@ class _LiquidTaskbarContextMenuState extends State<LiquidTaskbarContextMenu> {
       rimWidth: 0.85,
       child: GlassGlow(
         clipper: ShapeBorderClipper(
-          shape: LiquidRoundedSuperellipse(
-            borderRadius: resolvedRadius,
-          ),
+          shape: LiquidRoundedSuperellipse(borderRadius: resolvedRadius),
         ),
         glowColor: widget.isDarkGlass
             ? const Color(0x1CFFFFFF)
@@ -192,10 +194,7 @@ class _LiquidTaskbarContextMenuState extends State<LiquidTaskbarContextMenu> {
         glowOnTapOnly: true,
         hitTestBehavior: HitTestBehavior.translucent,
         child: needsScale
-            ? FittedBox(
-                fit: BoxFit.contain,
-                child: interactiveBody,
-              )
+            ? FittedBox(fit: BoxFit.contain, child: interactiveBody)
             : interactiveBody,
       ),
     );
